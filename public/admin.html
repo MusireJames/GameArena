@@ -2,8 +2,8 @@
 <style>*{box-sizing:border-box}body{margin:0;background:#0a0a0a;color:#f5f5f5;font:15px/1.5 Inter,-apple-system,"Segoe UI",sans-serif}main{max-width:960px;margin:auto;padding:32px 24px}
 h1{letter-spacing:.2em;font-size:16px;margin:0 0 4px}h2{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#8c8c8c;margin:32px 0 12px}
 .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:20px}.c{border:1px solid #2a2a2a;border-radius:12px;padding:16px;background:#121212;color:#8c8c8c;font-size:13px}.c b{display:block;font-size:24px;color:#f5f5f5}
-.i{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #2a2a2a}button{height:36px;background:transparent;color:#fff;border:1px solid #555;border-radius:8px;padding:0 14px;cursor:pointer}.p{background:#fff;color:#000}a{color:#fff}.m{color:#8c8c8c}img{max-width:100%;border-radius:8px;margin-top:8px}</style></head>
-<body><main><h1>GAMEARENA · ADMIN</h1><a href="/">Back to site</a><div id="o"></div></main>
+.i{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #2a2a2a}button{height:36px;background:transparent;color:#fff;border:1px solid #555;border-radius:8px;padding:0 14px;cursor:pointer}.p{background:#fff;color:#000}a{color:#fff}.m{color:#8c8c8c}input,select,textarea{width:100%;background:#121212;color:#fff;border:1px solid #2a2a2a;border-radius:8px;padding:10px;font:inherit;margin:4px 0 10px}textarea{min-height:110px}.pk{padding:8px 10px;border:1px solid #2a2a2a;border-radius:8px;margin:4px 0;cursor:pointer}.pk:hover{border-color:#fff}label.k{display:flex;gap:8px;align-items:center;margin:6px 0}label.k input{width:auto;margin:0}img{max-width:100%;border-radius:8px;margin-top:8px}</style></head>
+<body><main><h1>GAMEARENA · ADMIN</h1><a href="/">Back to site</a><div id="m"></div><div id="o"></div></main>
 <script>
 const t=localStorage.t,esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),api=async(p,b)=>(await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},body:b&&JSON.stringify(b)})).json();
 async function act(p,d){const j=await api(p,d);if(j.error)alert(j.error);load()}
@@ -20,5 +20,24 @@ async function load(){const s=await api('admin/summary');if(s.error){document.ge
  <h2>Deposits needing a look</h2>${L(s.depReview||[],d=>`<div class="i"><span>#${d.id} · ${esc(d.phone)} · KES ${d.amount}<div class="m">${esc(d.note||'')}</div></span><span class="m">${d.created}</span></div>`)}
  <h2>Support messages</h2>${L(s.tickets,x=>`<div class="i" style="align-items:flex-start"><div><b>${esc(x.name)}</b> · ${esc(x.phone)} <span class="m">${x.created}</span><div>${esc(x.msg)}</div></div><button onclick="act('admin/ticket',{id:${x.id}})">Close</button></div>`)}
  <h2>Fraud and collusion flags</h2>${L(s.flags,f=>`<div class="i"><span>${esc(f.note)}</span><span class="m">${f.created}</span></div>`)}`}
-load();
+let pick=null;
+async function msgUI(){const h=await api('admin/messages');if(h.error)return;
+ document.getElementById('m').innerHTML=`<h2>Send a message</h2><div class="c" style="color:#f5f5f5">
+ <label>Send to</label><select id="mt" onchange="mtype()"><option value="all">Everyone</option><option value="played">Players who have played</option><option value="new">Players who have not played yet</option><option value="one">One person</option></select>
+ <div id="mone" style="display:none"><input id="mq" placeholder="Search by name, phone or email" oninput="msearch()"><div id="mres"></div></div>
+ <label>Subject</label><input id="ms" maxlength="120" placeholder="e.g. New weekend tournament">
+ <label>Message</label><textarea id="mb" maxlength="1500" placeholder="Write your message. Each person is greeted by their own name automatically (Hi Brian,). You can also type {name} where you want the name to appear."></textarea>
+ <label class="k"><input type="checkbox" id="ma" checked> Show in the app (bell)</label><label class="k"><input type="checkbox" id="me" ${h.mail?'checked':''}> Send by email ${h.mail?'':'(email is not set up on the server)'}</label>
+ <div class="m" id="mc"></div><button onclick="mprev()">Preview count</button> <button class="p" onclick="msend()">Send</button></div>
+ <h2>Message history</h2>${h.rows.length?h.rows.map(r=>`<div class="i" style="align-items:flex-start"><div><b>${esc(r.subject)}</b> <span class="m">· ${esc(r.audience)}</span><div class="m">${esc(r.created)} UTC · ${r.total} people · bell ${r.n_app} · email ${r.n_email}${r.n_fail?' · failed '+r.n_fail:''} · ${esc(r.status)}${r.err?' ('+esc(r.err)+')':''}</div></div></div>`).join(''):'<div class="i m">None yet</div>'}`}
+function mtype(){pick=null;document.getElementById('mone').style.display=document.getElementById('mt').value=='one'?'block':'none';document.getElementById('mc').textContent=''}
+async function msearch(){const j=await api('admin/messages?q='+encodeURIComponent(document.getElementById('mq').value));document.getElementById('mres').innerHTML=(j.find||[]).map(u=>`<div class="pk" onclick="mpick(${u.id},'${esc(u.name).replace(/'/g,'')}')">${esc(u.name)} · ${esc(u.phone)} ${esc(u.email||'')}</div>`).join('')}
+function mpick(id,n){pick=id;document.getElementById('mres').innerHTML='<div class="pk">Selected: '+n+'</div>'}
+const aud=()=>{const t=document.getElementById('mt').value;return t=='one'?{type:'one',uid:pick}:{type:t}};
+async function mprev(){if(document.getElementById('mt').value=='one'&&!pick)return alert('Pick a person first');const j=await api('admin/message',{dry:true,audience:aud()});document.getElementById('mc').textContent=j.error||('This reaches '+j.people+' people ('+j.withEmail+' have an email).')}
+async function msend(){if(document.getElementById('mt').value=='one'&&!pick)return alert('Pick a person first');const j0=await api('admin/message',{dry:true,audience:aud()});
+ if(!confirm('Send this to '+j0.people+' people now? You cannot undo it.'))return;
+ const j=await api('admin/message',{audience:aud(),subject:document.getElementById('ms').value,body:document.getElementById('mb').value,app:document.getElementById('ma').checked,email:document.getElementById('me').checked});
+ if(j.error)return alert(j.error);alert('Sent. Bell: '+j.app+'. Email: '+j.email+' (emails go out in the background).');msgUI()}
+load();msgUI();
 </script></body></html>
