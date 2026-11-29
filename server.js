@@ -28,7 +28,7 @@ try { db.exec('alter table tournaments add column live integer default 0'); } ca
 try { db.exec('alter table plays add column vs_bot integer default 0'); } catch {}
 try { db.exec('alter table chat add column vdur integer default 0'); } catch {}   // voice messages: length in seconds (0 = a text message)
 db.exec('create table if not exists voice(id integer primary key, chat_id integer, mime text, data blob)');   // tournaments can be made live (watchable) by their creator
-for (const c of ['dob text', 'daily_limit integer default 0', 'excluded_until text', 'rating integer default 1000', "kyc text default 'none'", 'id_number text', 'kyc_photo text', 'ip text', 'email text', "channel text default 'sms'", 'verified integer default 0', 'tv integer default 0', 'uuid text', 'is_bot integer default 0', 'ref_code text', 'referred_by integer', 'ref_paid integer default 0', 'alerts integer default 0', 'alert_last integer default 0', 'alert_day text', 'alert_n integer default 0']) try { db.exec('alter table users add column ' + c); } catch {}
+for (const c of ['dob text', 'daily_limit integer default 0', 'excluded_until text', 'rating integer default 1000', "kyc text default 'none'", 'id_number text', 'kyc_photo text', 'ip text', 'email text', "channel text default 'sms'", 'verified integer default 0', 'tv integer default 0', 'uuid text', 'is_bot integer default 0', 'ref_code text', 'referred_by integer', 'ref_paid integer default 0', 'alerts integer default 0', 'banned integer default 0', 'ban_note text', 'alert_last integer default 0', 'alert_day text', 'alert_n integer default 0']) try { db.exec('alter table users add column ' + c); } catch {}
 // Every account gets a random permanent id. Login tokens carry it, so a token can never be mistaken for another person's account
 // (account numbers 1, 2, 3... are re-used if a database is ever replaced, and that is how people ended up in each other's accounts).
 db.exec(`update users set uuid=lower(hex(randomblob(16))) where uuid is null;
@@ -50,21 +50,29 @@ try { db.exec('create unique index if not exists ux_email on users(email) where 
 db.exec(`create table if not exists bonuses(id integer primary key, uid integer, amount integer, at integer, unlocked integer default 0, ref_uid integer, created text default current_timestamp);
 create unique index if not exists ux_ref_code on users(ref_code) where ref_code is not null`);
 // ---- Referrals: the inviter gets a bonus when a friend who joined with the link makes a deposit. The bonus is locked (cannot be withdrawn) until the inviter has played a staked game. ----
-const REF_ON = E.REFERRALS !== '0', REF_BONUS = +E.REFERRAL_BONUS || 10, REF_MIN = +E.REFERRAL_MIN_DEPOSIT || 50, REF_MAX = +E.REFERRAL_MAX_PER_USER || 20;
+const REF_ON = E.REFERRALS !== '0', REF_BONUS = +E.REFERRAL_BONUS || 10, REF_MIN = +E.REFERRAL_MIN_DEPOSIT || 50, REF_MAX = +E.REFERRAL_MAX_PER_USER || 200, WK_GOAL = +E.REF_WEEK_GOAL || 20, WK_REWARD = +E.REF_WEEK_REWARD || 500, WEEK = 7 * 864e5;   // WK_*: bring WK_GOAL friends in 7 days and win WK_REWARD
 function newRef() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; for (;;) { let c = ''; for (let i = 0; i < 6; i++) c += A[crypto.randomInt(0, A.length)]; if (!db.prepare('select 1 from users where ref_code=?').get(c)) return c; } }
 const ensureRef = id => { let c = db.prepare('select ref_code c from users where id=?').get(id)?.c; if (!c) { c = newRef(); db.prepare('update users set ref_code=? where id=?').run(c, id); } return c; };
 db.prepare('select id from users where ref_code is null and is_bot=0').all().forEach(u => ensureRef(u.id));
 const refUser = code => { code = String(code || '').trim().toUpperCase(); return /^[A-Z0-9]{4,10}$/.test(code) ? db.prepare('select id from users where ref_code=? and is_bot=0').get(code)?.id || null : null; };
 const lockedOf = uid => db.prepare('select coalesce(sum(amount),0) s from bonuses where uid=? and unlocked=0').get(uid).s;
+const weekCount = uid => db.prepare('select count(*) c from bonuses where uid=? and ref_uid>0 and at>?').get(uid, Date.now() - WEEK).c;
+const weekWon = uid => db.prepare('select count(*) c from bonuses where uid=? and ref_uid=-1 and at>?').get(uid, Date.now() - WEEK).c > 0;
+function weekCheck(uid) {   // 20 friends who joined and deposited within 7 days: one KES 500 reward per week (it unlocks like the other bonuses)
+  if (weekCount(uid) < WK_GOAL || weekWon(uid)) return;
+  txn(() => { if (weekWon(uid)) return; add(uid, WK_REWARD, 'weekly referral challenge'); db.prepare('insert into bonuses(uid,amount,at,ref_uid) values(?,?,?,-1)').run(uid, WK_REWARD, Date.now()); });
+  try { pushBal(uid); N.push(uid, 'You won KES ' + WK_REWARD + '!', 'You brought ' + WK_GOAL + ' friends in one week. KES ' + WK_REWARD + ' has been added to your wallet. Play one staked game to unlock it for withdrawal.', 'reward'); } catch (e) { console.error('weekCheck', e.message); }
+}
 function refBonus(uid, amt) {   // called after a deposit has been credited
   if (!REF_ON || amt < REF_MIN) return;
   const u = db.prepare('select name, referred_by rb, ref_paid rp, ip from users where id=?').get(uid); if (!u || !u.rb || u.rp) return;
   const ref = db.prepare('select id, ip from users where id=? and is_bot=0').get(u.rb); if (!ref) return;
   const skip = why => { db.prepare('update users set ref_paid=2 where id=? and ref_paid=0').run(uid); if (why) db.prepare('insert into flags(note) values(?)').run(why); };
-  if (db.prepare('select count(*) c from bonuses where uid=?').get(ref.id).c >= REF_MAX) return skip('Referral bonus not paid: account ' + ref.id + ' reached the limit of ' + REF_MAX + ' referral bonuses.');
+  if (db.prepare('select count(*) c from bonuses where uid=? and ref_uid>0').get(ref.id).c >= REF_MAX) return skip('Referral bonus not paid: account ' + ref.id + ' reached the limit of ' + REF_MAX + ' referral bonuses.');
   if (u.ip && ref.ip && u.ip === ref.ip) return skip('Referral bonus not paid: accounts ' + ref.id + ' and ' + uid + ' use the same internet address (possible self-referral). If they are real friends, pay it by hand.');
   let paid = false;
   txn(() => { if (db.prepare('update users set ref_paid=1 where id=? and ref_paid=0').run(uid).changes) { add(ref.id, REF_BONUS, 'referral bonus'); db.prepare('insert into bonuses(uid,amount,at,ref_uid) values(?,?,?,?)').run(ref.id, REF_BONUS, Date.now(), uid); paid = true; } });
+  if (paid) weekCheck(ref.id);
   if (paid) { pushBal(ref.id); online.get(ref.id)?.emit('note', 'You earned KES ' + REF_BONUS + ': ' + u.name + ' joined with your link and deposited. Play one staked game to unlock it for withdrawal.'); }
 }
 const app = express(); app.set('trust proxy', 1); app.use(express.json({ limit: '4mb', verify: (req, res, buf) => { req.rawBody = buf; } })); app.use((req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()' });
@@ -89,7 +97,7 @@ const kePhone = p => { const n = norm(p); return /^254[17]\d{8}$/.test(n) ? n : 
 const norm = p => { p = String(p).replace(/\D/g, ''); return p.startsWith('0') ? '254' + p.slice(1) : p.startsWith('254') ? p : '254' + p; };
 const tok = id => { const r = db.prepare('select tv, uuid from users where id=?').get(id); return jwt.sign({ id, u: r.uuid, tv: r.tv || 0 }, SECRET, { expiresIn: '7d' }); };   // u = the account's random permanent id; tv changes when the password is reset, which signs out other devices
 const sameAccount = (row, p) => !!row && !!p.u && row.uuid === p.u && (row.tv || 0) === (p.tv || 0);   // old tokens (no "u") and tokens for a replaced database are refused
-const auth = (req, res, next) => { try { const p = jwt.verify(String(req.headers.authorization || '').slice(7), SECRET, JWT_OPTS), row = db.prepare('select tv, uuid from users where id=?').get(p.id); if (!sameAccount(row, p)) throw new Error('stale login'); req.uid = p.id; next(); } catch { res.status(401).json({ error: 'login' }); } };
+const auth = (req, res, next) => { try { const p = jwt.verify(String(req.headers.authorization || '').slice(7), SECRET, JWT_OPTS), row = db.prepare('select tv, uuid, banned from users where id=?').get(p.id); if (!sameAccount(row, p) || row.banned) throw new Error('stale login'); req.uid = p.id; next(); } catch { res.status(401).json({ error: 'login' }); } };
 const bal = id => db.prepare('select balance from users where id=?').get(id).balance;
 const add = (id, n, note = n > 0 ? 'credit' : 'debit') => { db.prepare('update users set balance=balance+? where id=?').run(n, id); if (n) db.prepare('insert into ledger(uid,amount,note) values(?,?,?)').run(id, n, note); };   // every wallet change is logged
 const phoneOf = id => db.prepare('select phone from users where id=?').get(id)?.phone;
@@ -236,13 +244,15 @@ app.post('/api/register/verify', (req, res) => {
   try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip,alerts,terms_v,terms_at) values(?,?,?,?,?,?,1,?,?,?,?)').run(p.phone, p.name, p.hash, p.dob, p.email, p.channel, p.ip, p.email && p.alerts !== 0 ? 1 : 0, N.TERMS_V, new Date().toISOString()); const nid = u.lastInsertRowid; ensureRef(nid); const rf = refUser(p.ref); if (rf && rf !== nid) db.prepare('update users set referred_by=? where id=?').run(rf, nid); res.json({ token: tok(nid) }); }
   catch { res.status(400).json({ error: 'This phone number or email is already registered' }); }
 });
-const finishLogin = (id, req, res) => { db.prepare('update users set ip=? where id=?').run(req.ip, id); res.json({ token: tok(id) }); };
+const BANMSG = 'Your account has been suspended. Please contact support.';
+const finishLogin = (id, req, res) => { if (db.prepare('select banned b from users where id=?').get(id)?.b) return res.status(403).json({ error: BANMSG }); db.prepare('update users set ip=? where id=?').run(req.ip, id); res.json({ token: tok(id) }); };
 app.post('/api/login/start', async (req, res) => {
   const ph = norm(req.body.phone || ''), u = db.prepare('select * from users where phone=?').get(ph);
   const f = (fails.get(ph) || []).filter(x => Date.now() - x < 600000);
   if (f.length >= 8) return res.status(429).json({ error: 'Too many wrong passwords. Try again in 10 minutes, or reset your password.' });
   if (!u || !bcrypt.compareSync(req.body.password || '', u.hash)) { f.push(Date.now()); fails.set(ph, f); return res.status(401).json({ error: 'Wrong phone or password' }); }
   fails.delete(ph);
+  if (u.banned) return res.status(403).json({ error: BANMSG });
   if (!LOGIN_OTP || !u.email) return finishLogin(u.id, req, res);
   const ch = 'email';
   try { res.json({ otp: true, ...await issueOtp(ph, 'login', { id: u.id }, ch, ch === 'email' ? u.email : ph) }); }
@@ -278,7 +288,7 @@ app.post('/api/otp/resend', async (req, res) => {
 app.get('/api/me', auth, (req, res) => { const u = db.prepare('select id,name,phone,balance,rating,daily_limit,excluded_until,kyc,alerts from users where id=?').get(req.uid); res.json({ ...u, terms: N.termsOk(req.uid), unread: N.unread(req.uid), locked: Math.min(u.balance, lockedOf(req.uid)), admin: isAdmin(req.uid) }); });
 app.get('/api/referral', auth, (req, res) => {
   const code = ensureRef(req.uid), q = s => db.prepare(s).get(req.uid);
-  res.json({ on: REF_ON, code, link: (E.BASE_URL || '').replace(/\/$/, '') + '/?ref=' + code, bonus: REF_BONUS, min: REF_MIN,
+  res.json({ on: REF_ON, code, link: (E.BASE_URL || '').replace(/\/$/, '') + '/?ref=' + code, bonus: REF_BONUS, min: REF_MIN, challenge: { goal: WK_GOAL, days: 7, reward: WK_REWARD, done: weekCount(req.uid), won: weekWon(req.uid) },
     invited: q('select count(*) v from users where referred_by=?').v, rewarded: q('select count(*) v from bonuses where uid=?').v, earned: q('select coalesce(sum(amount),0) v from bonuses where uid=?').v, locked: lockedOf(req.uid) });
 });
 
@@ -366,6 +376,35 @@ app.post('/api/alerts', auth, (req, res) => {
   if (on && !u?.email) return res.status(400).json({ error: 'Add an email address to your account first' });
   db.prepare('update users set alerts=? where id=?').run(on, req.uid); res.json({ ok: true, alerts: on });
 });
+// ---- Admin: find players and act on one ----
+const userCard = id => { const u = db.prepare('select id,name,phone,email,balance,kyc,banned,ban_note,alerts,rating from users where id=? and is_bot=0').get(id); if (!u) return null;
+  const q = (sql, ...a) => db.prepare(sql).get(...a).v;
+  return { ...u, plays: q('select count(*) v from plays where uid=? and vs_bot=0', id), deposited: q("select coalesce(sum(amount),0) v from txs where uid=? and type='deposit' and status='done'", id), withdrawn: q("select coalesce(sum(amount),0) v from txs where uid=? and type='withdraw' and status='done'", id),
+    invited: q('select count(*) v from users where referred_by=?', id), locked: lockedOf(id), online: online.has(id), notes: db.prepare('select title, text, created from notes where uid=? order by id desc limit 5').all(id), ledger: db.prepare('select amount, note, created from ledger where uid=? order by id desc limit 8').all(id) }; };
+app.get('/api/admin/users', auth, admin, (req, res) => {
+  const q = String(req.query.q || '').trim(), l = '%' + q.replace(/[%_]/g, '') + '%';
+  const rows = q.length < 2 ? db.prepare("select id,name,phone,email,balance,banned from users where is_bot=0 order by id desc limit 15").all() : db.prepare("select id,name,phone,email,balance,banned from users where is_bot=0 and (name like ? or phone like ? or email like ? or id=?) order by id desc limit 20").all(l, l, l, +q || 0);
+  res.json({ rows });
+});
+app.get('/api/admin/user/:id', auth, admin, (req, res) => { const c = userCard(+req.params.id); c ? res.json(c) : res.status(404).json({ error: 'Not found' }); });
+app.post('/api/admin/user', auth, admin, (req, res) => {
+  const id = +req.body.id, a = String(req.body.action || ''), u = db.prepare('select id, name, phone from users where id=? and is_bot=0').get(id);
+  if (!u) return res.status(404).json({ error: 'Player not found' });
+  if (isAdmin(id) && ['ban', 'debit'].includes(a)) return res.status(400).json({ error: 'You cannot do that to an admin account' });
+  const note = String(req.body.note || '').trim().slice(0, 200), log = t => db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': ' + t + ' (player ' + id + ' ' + u.name + ')');
+  if (a === 'ban') { db.prepare('update users set banned=1, ban_note=?, tv=coalesce(tv,0)+1 where id=?').run(note || null, id); online.get(id)?.disconnect(true); log('banned' + (note ? ': ' + note : '')); }
+  else if (a === 'unban') { db.prepare('update users set banned=0, ban_note=null where id=?').run(id); log('unbanned'); }
+  else if (a === 'logout') { db.prepare('update users set tv=coalesce(tv,0)+1 where id=?').run(id); online.get(id)?.disconnect(true); log('signed out everywhere'); }
+  else if (a === 'credit' || a === 'debit') { const n = Math.floor(+req.body.amount); if (!(n > 0 && n <= 100000)) return res.status(400).json({ error: 'Enter an amount between 1 and 100,000' });
+    if (!note) return res.status(400).json({ error: 'Add a short reason for the ledger' });
+    if (a === 'debit' && bal(id) < n) return res.status(400).json({ error: 'The player only has KES ' + bal(id) });
+    add(id, a === 'credit' ? n : -n, 'admin ' + a + ': ' + note); pushBal(id); log(a + ' KES ' + n + ': ' + note);
+    if (a === 'credit') { try { N.push(id, 'KES ' + n + ' added to your wallet', note, 'admin'); } catch {} } }
+  else if (a === 'kyc-clear') { db.prepare("update users set kyc='none' where id=?").run(id); log('KYC reset'); }
+  else if (a === 'exclude-clear') { db.prepare('update users set excluded_until=null where id=?').run(id); log('self-exclusion lifted'); }
+  else return res.status(400).json({ error: 'Unknown action' });
+  res.json({ ok: true, card: userCard(id) });
+});
 // ---- Notifications (the bell), Terms, and admin messages ----
 app.get('/api/notes', auth, (req, res) => res.json(N.list(req.uid)));
 app.post('/api/notes/read', auth, (req, res) => { N.markSeen(req.uid); res.json({ ok: true }); });
@@ -381,7 +420,7 @@ const GAME_IDS = ['chess', 'tictactoe', 'ludo', 'checkers', 'pool', 'brazilian',
 const nextTurn = r => { do r.turn = (r.turn + 1) % r.players.length; while (r.out[r.turn]); };
 const lmov = (L, p) => L.pos[p].map((x, t) => (x < 0 ? L.die === 6 : x + L.die <= 56) ? t : -1).filter(t => t >= 0);
 function pushBal(uid) { const s = online.get(uid); if (s) s.emit('balance', bal(uid)); }
-io.use((s, next) => { try { const p = jwt.verify(s.handshake.auth.token, SECRET, JWT_OPTS); s.uid = p.id; const row = db.prepare('select excluded_until e, tv, uuid from users where id=?').get(s.uid); if (!sameAccount(row, p)) throw new Error('stale'); const ex = row.e; if (ex && ex > new Date().toISOString()) return next(new Error('excluded')); next(); } catch { next(new Error('auth')); } });
+io.use((s, next) => { try { const p = jwt.verify(s.handshake.auth.token, SECRET, JWT_OPTS); s.uid = p.id; const row = db.prepare('select excluded_until e, tv, uuid, banned from users where id=?').get(s.uid); if (!sameAccount(row, p) || row.banned) throw new Error('stale'); const ex = row.e; if (ex && ex > new Date().toISOString()) return next(new Error('excluded')); next(); } catch { next(new Error('auth')); } });
 const lobby = () => [...rooms.values()].filter(r => r.listed && !r.started && r.players.length < r.size).map(r => ({ code: r.open ? null : r.code, id: r.id, game: r.game, stake: r.stake, by: r.names[0], hid: r.players[0], n: r.players.length, size: r.size, open: !!r.open, live: !!r.live, tc: r.tc || null }));
 const specN = id => io.sockets.adapter.rooms.get('v' + id)?.size || 0;   // how many people are watching a game
 const liveList = () => [...rooms.values()].filter(r => r.live && r.started && !r.over).map(r => ({ id: r.id, game: r.game, stake: r.stake, names: r.names, w: specN(r.id), t: !!r.tid }));
