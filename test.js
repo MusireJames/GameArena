@@ -29,15 +29,15 @@ test('deposits, staked game payout, withdrawals, 18+ rule and ledger', async () 
   const socks = []; let db; const mock = await mockPalPluss(3990);
   try {
     await up(PORT);
-    const reg = async (phone, name, dob) => { const s = await post('register/start', { phone, name, password: 'secret1', dob, email: name.toLowerCase() + phone + '@test.com' }); if (s.error) return s; return post('register/verify', { phone, code: s.devCode }); };
-    const early = await post('register/start', { phone: '0744444444', name: 'D', password: 'secret1', dob: '1990-01-01', email: 'd@test.com' });
+    const reg = async (phone, name, dob) => { const s = await post('register/start', { terms: true, phone, name, password: 'secret1', dob, email: name.toLowerCase() + phone + '@test.com' }); if (s.error) return s; return post('register/verify', { phone, code: s.devCode }); };
+    const early = await post('register/start', { terms: true, phone: '0744444444', name: 'D', password: 'secret1', dob: '1990-01-01', email: 'd@test.com' });
     assert.equal((await post('register/verify', { phone: '0744444444', code: '000000' })).error, 'Wrong code. Please try again.', 'a wrong code is rejected');
-    assert.ok(early.devCode && !(await post('register/start', { phone: '0744444444', name: 'D', password: 'secret1', dob: '1990-01-01', email: 'd@test.com' })).ok, 'codes cannot be re-requested within a minute');
+    assert.ok(early.devCode && !(await post('register/start', { terms: true, phone: '0744444444', name: 'D', password: 'secret1', dob: '1990-01-01', email: 'd@test.com' })).ok, 'codes cannot be re-requested within a minute');
     assert.equal((await fetch(BASE + '/api/register', { method: 'POST' })).status, 404, 'old unverified sign-up route is gone');
     const A = await reg('0711111111', 'A', '1990-01-01'), B = await reg('0722222222', 'B', '1990-01-01');
     assert.ok(A.token && B.token, 'adults can sign up with a code');
     assert.ok((await reg('0733333333', 'C', '2015-01-01')).error, 'minors are rejected');
-    assert.ok((await post('register/start', { phone: '0755555555', name: 'E', password: 'secret1', dob: '1990-01-01', channel: 'email', email: 'not-an-email' })).error, 'bad email is rejected');
+    assert.ok((await post('register/start', { terms: true, phone: '0755555555', name: 'E', password: 'secret1', dob: '1990-01-01', channel: 'email', email: 'not-an-email' })).error, 'bad email is rejected');
     assert.ok((await post('login/start', { phone: '0711111111', password: 'wrong-pass' })).error, 'wrong password is rejected');
     const li = await post('login/start', { phone: '0711111111', password: 'secret1' }); assert.ok(li.otp && li.devCode, 'login sends a code');
     assert.ok((await post('login/verify', { phone: '0711111111', code: li.devCode })).token, 'login completes with the code');
@@ -155,7 +155,7 @@ async function twoPlayers(port, dice, game, live) {
   const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT: port, DB_FILE: db, JWT_SECRET: 't', DEV_SHOW_CODES: '1', NODE_ENV: 'test', TEST_DICE: dice }, stdio: 'ignore' });
   await up(port);
   const url = 'http://localhost:' + port, post = async (p, b) => (await fetch(url + '/api/' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })).json();
-  const reg = async (phone, name) => { const s = await post('register/start', { phone, name, password: 'secret1', dob: '1990-01-01', email: name.toLowerCase() + phone + '@test.com' }); return (await post('register/verify', { phone, code: s.devCode })).token; };
+  const reg = async (phone, name) => { const s = await post('register/start', { terms: true, phone, name, password: 'secret1', dob: '1990-01-01', email: name.toLowerCase() + phone + '@test.com' }); return (await post('register/verify', { phone, code: s.devCode })).token; };
   const ta = await reg('0711111111', 'A'), tb = await reg('0722222222', 'B');
   const ca = io(url, { auth: { token: ta } }), cb = io(url, { auth: { token: tb } }), last = {}; ca.on('state', s => last.a = s); cb.on('state', s => last.b = s);
   await sleep(300);
@@ -247,8 +247,8 @@ test('Google sign-in: new players add phone and age, returning players go straig
     assert.equal((await (await fetch(u + 'config')).json()).google, 'cid');
     assert.ok((await p('google/start', { credential: 'bad' })).error); assert.ok((await p('google/start', { credential: 'other' })).error, 'a Google token meant for another app is rejected');
     const s = await p('google/start', { credential: 'good' }); assert.ok(s.needProfile && s.gt && !s.token);
-    assert.ok((await p('google/complete', { token: s.gt, phone: '0788888888', dob: '2015-01-01' })).error, 'under 18 is rejected');
-    const c = await p('google/complete', { token: s.gt, phone: '0788888888', dob: '1990-01-01' }); assert.ok(c.token);
+    assert.ok((await p('google/complete', { terms: true, token: s.gt, phone: '0788888888', dob: '2015-01-01' })).error, 'under 18 is rejected');
+    const c = await p('google/complete', { terms: true, token: s.gt, phone: '0788888888', dob: '1990-01-01' }); assert.ok(c.token);
     assert.ok((await p('google/start', { credential: 'good' })).token, 'a returning player signs straight in');
     assert.equal((await (await fetch(u + 'me', { headers: { Authorization: 'Bearer ' + c.token } })).json()).name, 'Gina');
     assert.equal((await fetch(u + 'me', { headers: { Authorization: 'Bearer ' + s.gt } })).status, 401, 'the sign-up token cannot be used as a login');
@@ -262,7 +262,7 @@ test('Ludo tournament: 3 players per match, 9 entrants, winners of each round me
   const get = async (p, tk) => (await fetch(url + '/api/' + p, { headers: { Authorization: 'Bearer ' + tk } })).json(), socks = [];
   try {
     await up(port); const users = [];
-    for (let i = 1; i <= 9; i++) { const phone = '07800000' + String(i).padStart(2, '0'), s = await post('register/start', { phone, name: 'P' + i, password: 'secret1', dob: '1990-01-01', email: `p${i}@test.com` });
+    for (let i = 1; i <= 9; i++) { const phone = '07800000' + String(i).padStart(2, '0'), s = await post('register/start', { terms: true, phone, name: 'P' + i, password: 'secret1', dob: '1990-01-01', email: `p${i}@test.com` });
       const v = await post('register/verify', { phone, code: s.devCode }); const sock = io(url, { auth: { token: v.token } }); socks.push(sock); sock.on('tmatch', m => sock.emit('tjoin', { room: m.room }));
       users.push({ tk: v.token, id: (await get('me', v.token)).id, sock }); }
     const T = await post('tournaments', { name: 'Ludo Cup', game: 'ludo', g: 3, size: 9, fee: 0, enter: true }, users[0].tk); assert.ok(T.id);

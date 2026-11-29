@@ -1,7 +1,7 @@
 require('dotenv').config(); const crypto = require('crypto');
 const express = require('express'), http = require('http'), { Server } = require('socket.io'), Database = require('better-sqlite3'),
   bcrypt = require('bcryptjs'), jwt = require('jsonwebtoken'), { Chess } = require('chess.js'), messaging = require('./messaging'), pp = require('./palpluss'), createPayments = require('./payments'), store = require('./store'), BG = require('./boardgames'), FEES = require('./fees');
-const CK = require('./checkers'), BOTS = require('./bots'), SF = require('./stockfish'), { ckSide, ckMoves } = CK;
+const CK = require('./checkers'), DR = require('./draughts'), DB = require('./draughts-bot'), BOTS = require('./bots'), SF = require('./stockfish'), { ckSide, ckMoves } = CK;
 const E = process.env, FEE = +E.PLATFORM_FEE || 0.1;
 const PROD = E.NODE_ENV === 'production' || !!E.RENDER || E.FORCE_PRODUCTION === '1', STAKES = E.STAKES_ENABLED !== '0';   // Render counts as production even if NODE_ENV was forgotten
 // There is NO public default secret: a secret that is known to everyone lets anyone forge a login as any player.
@@ -163,11 +163,12 @@ app.post('/api/google/start', async (req, res) => {
 });
 app.post('/api/google/complete', (req, res) => {
   let g; try { g = jwt.verify(String(req.body.token || ''), SECRET); if (!g.gem) throw 0; } catch { return res.status(400).json({ error: 'Your Google sign-in expired. Please try again.' }); }
+  if (req.body.terms !== true) return res.status(400).json({ error: 'Please tick the box to agree to the Terms and Conditions' });
   const ph = norm(req.body.phone || ''), dob = req.body.dob;
   if (!/^254\d{9}$/.test(ph)) return res.status(400).json({ error: 'Enter a valid Kenyan phone number' });
   if (!dob || !((Date.now() - new Date(dob)) / 3.15576e10 >= 18)) return res.status(400).json({ error: 'You must be 18 or older to register' });
   if (db.prepare('select 1 from users where phone=?').get(ph)) return res.status(400).json({ error: 'This phone number is already registered' });
-  try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip) values(?,?,?,?,?,?,1,?)').run(ph, String(g.gname || 'Player').slice(0, 20), bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10), dob, g.gem, 'email', req.ip);
+  try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip,alerts,terms_v,terms_at) values(?,?,?,?,?,?,1,?,1,?,?)').run(ph, String(g.gname || 'Player').slice(0, 20), bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10), dob, g.gem, 'email', req.ip, N.TERMS_V, new Date().toISOString());
     const nid = u.lastInsertRowid; ensureRef(nid); const rf = refUser(req.body.ref); if (rf && rf !== nid) db.prepare('update users set referred_by=? where id=?').run(rf, nid);
     res.json({ token: tok(nid) }); }
   catch { res.status(400).json({ error: 'This email or phone number is already registered' }); }
@@ -201,7 +202,10 @@ async function issueOtp(key, purpose, payload, channel, dest) {
   const code = String(crypto.randomInt(100000, 1000000)), drop = () => db.prepare('delete from otps where key=? and purpose=?').run(key, purpose);
   drop();
   db.prepare('insert into otps(key,purpose,code_hash,payload,expires,sent_at) values(?,?,?,?,?,?)').run(key, purpose, hashCode(code, key), JSON.stringify({ ...payload, _ch: channel, _dest: dest }), Date.now() + OTP_TTL, Date.now());
-  let sent; try { sent = await messaging.send(channel, dest, code); } catch (e) { drop(); throw e; }
+  let sent; try { sent = await messaging.send(channel, dest, code); }
+  catch (e) {
+    if (e.ambiguous) { console.warn('Code email: relay timed out, it may still arrive'); return { channel, dest: mask(channel, dest) }; }   // keep the code and the 1-minute wait, so a retry does not send a second email
+    drop(); throw e; }
   if (!sent && !DEV) { drop(); throw new Error(channel === 'email' ? 'Email sending is not set up yet' : 'SMS sending is not set up yet. For local testing add DEV_SHOW_CODES=1 to .env'); }
   if (!sent) console.log(`[TEST MODE] ${purpose} code for ${dest}: ${code}`);
   return { channel, dest: mask(channel, dest), devCode: !sent ? code : undefined };
@@ -215,6 +219,7 @@ function checkOtp(key, purpose, code) {
   db.prepare('delete from otps where id=?').run(o.id); return { payload: JSON.parse(o.payload) };
 }
 app.post('/api/register/start', async (req, res) => {
+  if (req.body.terms !== true) return res.status(400).json({ error: 'Please tick the box to agree to the Terms and Conditions' });
   const { phone, name, password, dob, email, channel } = req.body, ph = norm(phone || ''), ch = 'email', em = String(email || '').trim().toLowerCase();
   if (!/^254\d{9}$/.test(ph)) return res.status(400).json({ error: 'Enter a valid Kenyan phone number' });
   if (!password || password.length < 6) return res.status(400).json({ error: 'Choose a password with at least 6 characters' });
@@ -222,13 +227,13 @@ app.post('/api/register/start', async (req, res) => {
   if ((ch === 'email' || em) && !emailOk(em)) return res.status(400).json({ error: 'Enter a valid email address' });
   if (db.prepare('select 1 from users where phone=?').get(ph)) return res.status(400).json({ error: 'This phone number is already registered' });
   if (em && db.prepare('select 1 from users where email=?').get(em)) return res.status(400).json({ error: 'This email is already registered' });
-  try { res.json({ ok: true, ...await issueOtp(ph, 'signup', { phone: ph, name: String(name || 'Player').slice(0, 20), hash: bcrypt.hashSync(password, 10), dob, email: em || null, channel: ch, ip: req.ip, ref: String(req.body.ref || '').slice(0, 12) }, ch, ch === 'email' ? em : ph) }); }
+  try { res.json({ ok: true, ...await issueOtp(ph, 'signup', { phone: ph, name: String(name || 'Player').slice(0, 20), hash: bcrypt.hashSync(password, 10), dob, email: em || null, channel: ch, ip: req.ip, alerts: req.body.alerts === false ? 0 : 1, ref: String(req.body.ref || '').slice(0, 12) }, ch, ch === 'email' ? em : ph) }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 app.post('/api/register/verify', (req, res) => {
   const r = checkOtp(norm(req.body.phone || ''), 'signup', req.body.code); if (r.error) return res.status(400).json(r);
   const p = r.payload;
-  try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip) values(?,?,?,?,?,?,1,?)').run(p.phone, p.name, p.hash, p.dob, p.email, p.channel, p.ip); const nid = u.lastInsertRowid; ensureRef(nid); const rf = refUser(p.ref); if (rf && rf !== nid) db.prepare('update users set referred_by=? where id=?').run(rf, nid); res.json({ token: tok(nid) }); }
+  try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip,alerts,terms_v,terms_at) values(?,?,?,?,?,?,1,?,?,?,?)').run(p.phone, p.name, p.hash, p.dob, p.email, p.channel, p.ip, p.email && p.alerts !== 0 ? 1 : 0, N.TERMS_V, new Date().toISOString()); const nid = u.lastInsertRowid; ensureRef(nid); const rf = refUser(p.ref); if (rf && rf !== nid) db.prepare('update users set referred_by=? where id=?').run(rf, nid); res.json({ token: tok(nid) }); }
   catch { res.status(400).json({ error: 'This phone number or email is already registered' }); }
 });
 const finishLogin = (id, req, res) => { db.prepare('update users set ip=? where id=?').run(req.ip, id); res.json({ token: tok(id) }); };
@@ -270,7 +275,7 @@ app.post('/api/otp/resend', async (req, res) => {
   const { _ch, _dest, ...p } = JSON.parse(o.payload);
   try { res.json({ ok: true, ...await issueOtp(ph, purpose, p, _ch, _dest) }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
-app.get('/api/me', auth, (req, res) => { const u = db.prepare('select id,name,phone,balance,rating,daily_limit,excluded_until,kyc,alerts from users where id=?').get(req.uid); res.json({ ...u, locked: Math.min(u.balance, lockedOf(req.uid)), admin: isAdmin(req.uid) }); });
+app.get('/api/me', auth, (req, res) => { const u = db.prepare('select id,name,phone,balance,rating,daily_limit,excluded_until,kyc,alerts from users where id=?').get(req.uid); res.json({ ...u, terms: N.termsOk(req.uid), unread: N.unread(req.uid), locked: Math.min(u.balance, lockedOf(req.uid)), admin: isAdmin(req.uid) }); });
 app.get('/api/referral', auth, (req, res) => {
   const code = ensureRef(req.uid), q = s => db.prepare(s).get(req.uid);
   res.json({ on: REF_ON, code, link: (E.BASE_URL || '').replace(/\/$/, '') + '/?ref=' + code, bonus: REF_BONUS, min: REF_MIN,
@@ -313,6 +318,7 @@ app.post('/api/withdraw', auth, (req, res) => {   // the wallet is debited at on
 
 // ---- Multiplayer games ----
 const rooms = new Map(), online = new Map(); let rid = 1;
+const N = require('./notices')({ db, mail: messaging, online });   // the bell inbox, admin messages and the Terms version
 // Ludo (2 players, 4 tokens each). pos: -1 yard, 0-50 main track, 51-55 home lane, 56 home.
 const SAFE = [0, 8, 13, 21, 26, 34, 39, 47];
 const tcParse = tc => { const [m, i] = String(tc || '10+0').split('+').map(Number), ok = m > 0 && m <= 60 && i >= 0 && i <= 60, M = ok ? m : 10, I = ok ? i : 0; return { clock: [M * 6e4, M * 6e4], inc: I * 1e3, tc: M + '+' + I }; };
@@ -322,15 +328,24 @@ const ALERT_ON = E.ALERTS !== '0', ALERT_GAP = (+E.ALERT_GAP_MIN || 30) * 60000,
 const unsubTok = id => crypto.createHmac('sha256', SECRET).update('unsub:' + id).digest('hex').slice(0, 32);
 const GAME_LABEL = { tictactoe: 'Tic-tac-toe', connect4: 'Connect 4' }, gname = g => GAME_LABEL[g] || g.charAt(0).toUpperCase() + g.slice(1);
 const alertByHost = new Map(); let alertChain = Promise.resolve();
+const noteByHost = new Map();
 function notifyNew(kind, uid, d) {
+  const now = Date.now();
+  if (kind === 'tournament' && now - (noteByHost.get(uid) || 0) >= 2 * 60000) {   // INSTANT: everybody gets it in their bell, and people who are online get a pop-up right now
+    noteByHost.set(uid, now);
+    try { const rows = db.prepare("select id from users where is_bot=0 and id!=? and (?=0 or excluded_until is null or excluded_until < ?)").all(uid, d.fee ? 1 : 0, new Date().toISOString());
+      N.pushMany(rows, 'New tournament: ' + d.name, d.by + ' just created the ' + gname(d.game) + ' tournament "' + d.name + '" (' + (d.fee ? 'entry KES ' + d.fee : 'free to enter') + '). Open Tournaments to join before it fills up.', 'tournament'); }
+    catch (e) { console.error('Tournament notice:', e.message); }
+  }
   if (!ALERT_ON || !messaging.emailConfigured()) return;
-  const now = Date.now(); if (now - (alertByHost.get(uid) || 0) < 10 * 60000) return; alertByHost.set(uid, now);   // one host cannot trigger a flood
+  const gapMs = kind === 'tournament' ? 0 : ALERT_GAP;   // a new tournament emails opted-in people at once, with no waiting gap
+  if (now - (alertByHost.get(uid) || 0) < (kind === 'tournament' ? 2 : 10) * 60000) return; alertByHost.set(uid, now);   // one host cannot trigger a flood
   const base = (E.BASE_URL || '').replace(/\/$/, ''), g = gname(d.game);
   const subject = kind === 'tournament' ? 'New tournament on GameArena: ' + d.name : 'New ' + g + ' table is open' + (d.stake ? ' (KES ' + d.stake + ')' : '');
   const what = kind === 'tournament' ? d.by + ' created the ' + g + ' tournament "' + d.name + '" (' + (d.fee ? 'entry KES ' + d.fee : 'free to enter') + ').' : d.by + ' opened a public ' + g + ' table (' + (d.stake ? 'KES ' + d.stake + ' stake' : 'free') + ').';
   alertChain = alertChain.then(async () => {
     const day = new Date().toISOString().slice(0, 10), t = Date.now();
-    const rows = db.prepare("select id, email, alert_day, alert_n from users where alerts=1 and is_bot=0 and ifnull(email,'')!='' and id!=? and (excluded_until is null or excluded_until < ?) and ?-alert_last >= ? limit ?").all(uid, new Date().toISOString(), t, ALERT_GAP, ALERT_MAX);
+    const rows = db.prepare("select id, email, alert_day, alert_n from users where alerts=1 and is_bot=0 and ifnull(email,'')!='' and id!=? and (excluded_until is null or excluded_until < ?) and ?-alert_last >= ? limit ?").all(uid, new Date().toISOString(), t, gapMs, ALERT_MAX);
     for (const u of rows) {
       if (online.has(u.id)) continue;   // people who are online already see it in the lobby
       const n = u.alert_day === day ? u.alert_n : 0; if (n >= ALERT_DAILY) continue;
@@ -351,7 +366,18 @@ app.post('/api/alerts', auth, (req, res) => {
   if (on && !u?.email) return res.status(400).json({ error: 'Add an email address to your account first' });
   db.prepare('update users set alerts=? where id=?').run(on, req.uid); res.json({ ok: true, alerts: on });
 });
-const GAME_IDS = ['chess', 'tictactoe', 'ludo', 'checkers', ...BG.names];
+// ---- Notifications (the bell), Terms, and admin messages ----
+app.get('/api/notes', auth, (req, res) => res.json(N.list(req.uid)));
+app.post('/api/notes/read', auth, (req, res) => { N.markSeen(req.uid); res.json({ ok: true }); });
+app.post('/api/terms', auth, (req, res) => { if (req.body.agree !== true) return res.status(400).json({ error: 'Please tick the box to agree' }); N.agree(req.uid); res.json({ ok: true }); });
+app.get('/api/admin/messages', auth, admin, (req, res) => res.json({ rows: N.history(), mail: messaging.emailConfigured(), find: N.find(req.query.q), ...(req.query.type ? N.count({ type: String(req.query.type) }) : {}) }));
+app.post('/api/admin/message', auth, admin, limit(60, 3600000), async (req, res) => {
+  const b = req.body || {}, au = b.audience || { type: 'all' };
+  if (b.dry) return res.json(N.count(au));
+  try { const r = await N.send(req.uid, { audience: au, subject: b.subject, body: b.body, app: !!b.app, email: !!b.email }); r.error ? res.status(400).json(r) : res.json(r); }
+  catch (e) { console.error('Admin message:', e); res.status(500).json({ error: 'Could not send. Please try again.' }); }
+});
+const GAME_IDS = ['chess', 'tictactoe', 'ludo', 'checkers', 'pool', 'brazilian', ...BG.names];   // pool + brazilian: flying-king draughts, rules in draughts.js
 const nextTurn = r => { do r.turn = (r.turn + 1) % r.players.length; while (r.out[r.turn]); };
 const lmov = (L, p) => L.pos[p].map((x, t) => (x < 0 ? L.die === 6 : x + L.die <= 56) ? t : -1).filter(t => t >= 0);
 function pushBal(uid) { const s = online.get(uid); if (s) s.emit('balance', bal(uid)); }
@@ -360,8 +386,8 @@ const lobby = () => [...rooms.values()].filter(r => r.listed && !r.started && r.
 const specN = id => io.sockets.adapter.rooms.get('v' + id)?.size || 0;   // how many people are watching a game
 const liveList = () => [...rooms.values()].filter(r => r.live && r.started && !r.over).map(r => ({ id: r.id, game: r.game, stake: r.stake, names: r.names, w: specN(r.id), t: !!r.tid }));
 let liveT = null; const liveTick = () => { if (liveT) return; liveT = setTimeout(() => { liveT = null; io.emit('live', liveList()); }, 300); };   // tell everyone, at most a few times a second
-const view = r => ({ id: r.id, ply: r.ply || 0, live: !!r.live, w: specN(r.id), game: r.game, stake: r.stake, ck: r.ck, ckm: r.ck && !r.over ? ckMoves(r.ck, r.turn, r.mustFrom) : [], left: r.started && !r.over ? Math.max(0, r.deadline - Date.now()) : null, tid: r.tid, tnote: r.tnote, bots: r.bots, lm: r.lm, chk: !!(r.chess && r.chess.inCheck()), line: r.line, winner: r.winner, pay: r.pay, drawBy: r.drawBy, tc: r.tc, clk: r.clock && r.started && !r.over ? r.clock.map((v, i) => i === r.turn ? Math.max(0, r.deadline - Date.now()) : v) : null, code: r.code, started: r.started, ready: r.ready, size: r.size, out: r.out, names: r.names, players: r.players, over: r.over, result: r.result, turn: r.turn, fen: r.chess ? r.chess.fen() : null, board: r.board, mv: BG.is(r.game) && r.started && !r.over ? BG.legal(r.game, r.board, r.turn) : [], note: r.note, ludo: r.ludo ? { msg: r.ludo.msg, seat: r.ludo.seat, pos: r.ludo.pos, die: r.ludo.die, last: r.ludo.last, movable: r.ludo.die ? lmov(r.ludo, r.turn) : [] } : null });
-const TURN = { chess: 120000, checkers: 60000, ludo: 30000, tictactoe: 20000 };   // per-move time limits
+const view = r => ({ id: r.id, ply: r.ply || 0, live: !!r.live, w: specN(r.id), game: r.game, stake: r.stake, ck: r.ck, ckd: r.dead || [], ckm: r.ck && !r.over ? (r.dead ? DR.moves(r.ck, r.turn, r.game, r.mustFrom, r.dead) : ckMoves(r.ck, r.turn, r.mustFrom)) : [], left: r.started && !r.over ? Math.max(0, r.deadline - Date.now()) : null, tid: r.tid, tnote: r.tnote, bots: r.bots, lm: r.lm, chk: !!(r.chess && r.chess.inCheck()), line: r.line, winner: r.winner, pay: r.pay, drawBy: r.drawBy, tc: r.tc, clk: r.clock && r.started && !r.over ? r.clock.map((v, i) => i === r.turn ? Math.max(0, r.deadline - Date.now()) : v) : null, code: r.code, started: r.started, ready: r.ready, size: r.size, out: r.out, names: r.names, players: r.players, over: r.over, result: r.result, turn: r.turn, fen: r.chess ? r.chess.fen() : null, board: r.board, mv: BG.is(r.game) && r.started && !r.over ? BG.legal(r.game, r.board, r.turn) : [], note: r.note, ludo: r.ludo ? { msg: r.ludo.msg, seat: r.ludo.seat, pos: r.ludo.pos, die: r.ludo.die, last: r.ludo.last, movable: r.ludo.die ? lmov(r.ludo, r.turn) : [] } : null });
+const TURN = { chess: 120000, checkers: 60000, pool: 60000, brazilian: 60000, ludo: 30000, tictactoe: 20000 };   // per-move time limits
 const send = r => { if (r.started && !r.over) r.deadline = r.clock ? r.t0 + r.clock[r.turn] : Date.now() + (BG.is(r.game) ? BG.turnMs(r.game) : TURN[r.game]); r.ply = (r.ply || 0) + 1; io.to('r' + r.id).emit('state', view(r)); if (r.live) io.to('v' + r.id).emit('state', view(r)); botKick(r); };
 function finish(r, winner, text) {   // winner = user id, or null for a draw (stakes refunded)
   if (r.over) return; r.over = true; r.result = text;
@@ -410,6 +436,7 @@ function begin(r) {   // called when the host starts and everyone is ready
   for (const u of r.players) { closeOpen(u, 'Your other open tables were closed because you started a game. Stakes returned.'); const ps = online.get(u); if (ps && ps.spec) { ps.leave('v' + ps.spec); ps.spec = null; } }
   if (r.game === 'chess') { r.chess = new Chess(); if (!r.clock) { r.clock = [6e5, 6e5]; r.inc = 0; } r.t0 = Date.now(); }
   else if (r.game === 'ludo') r.ludo = { pos: r.players.map(() => [-1, -1, -1, -1]), die: null, last: null, seat: n === 2 ? [0, 2] : [0, 1, 2, 3].slice(0, n) };
+  else if (r.game === 'pool' || r.game === 'brazilian') { r.ck = DR.init(); r.mustFrom = null; r.dead = []; r.quiet = 0; r.hist = {}; }
   else if (r.game === 'checkers') { r.ck = Array.from({ length: 64 }, (_, i) => ((i >> 3) + (i & 7)) & 1 ? ((i >> 3) < 3 ? 'b' : (i >> 3) > 4 ? 'w' : 0) : 0); r.mustFrom = null; }
   else if (BG.is(r.game)) r.board = BG.init(r.game);
   else r.board = Array(9).fill('');
@@ -641,6 +668,13 @@ function botAct(r) {
       if (m) doMove(r, uid, r.names[i], m); verify();
     }).catch(e => { r.botWait = false; console.error('Stockfish bot error:', e); verify(); });
   }
+  if (r.game === 'pool' || r.game === 'brazilian') {   // the draughts bot thinks in a worker thread
+    r.botWait = true; const snap = r.ply;
+    return DB.best(r.ck.slice(), i, r.game, r.mustFrom, (r.dead || []).slice()).then(m => {
+      r.botWait = false; if (r.over || r.turn !== i || r.ply !== snap) return;
+      if (m) doMove(r, uid, r.names[i], m); verify();
+    }).catch(e => { r.botWait = false; console.error('Draughts bot error:', e); verify(); });
+  }
   try {
     if (r.game === 'ludo' && !r.ludo.die) doRoll(r, uid);
     else { const m = BOTS.pickMove(r, i, { lmov, SAFE }); if (m) doMove(r, uid, r.names[i], m); }
@@ -668,6 +702,20 @@ function doMove(r, uid, me, m) {   // one move by a person or a bot; every rule 
       if (L.pos[p].every(y => y === 56)) return finish(r, uid, me + ' wins');
       if (captured) L.msg = me + ' captured a piece! Roll again'; else if (d === 6) L.msg = me + ' rolled a six! Roll again';
       if (d !== 6 && !captured) nextTurn(r);   // a six or a capture earns another roll
+      return send(r);
+    }
+    if (r.game === 'pool' || r.game === 'brazilian') {   // flying-king draughts: one hop per move; a capture sequence continues until it is finished
+      const side = r.turn, mv = DR.moves(r.ck, side, r.game, r.mustFrom, r.dead).find(x => x.from === m.from && x.to === m.to); if (!mv) return;
+      const man = r.ck[mv.from] === r.ck[mv.from].toLowerCase();
+      const res = DR.apply(r.ck, side, r.game, mv, r.dead); r.ck = res.b; r.dead = res.dead; r.mustFrom = res.mustFrom; r.lm = [mv.from, mv.to];
+      r.quiet = mv.cap != null || man ? 0 : (r.quiet || 0) + 1;
+      if (res.winner != null) return finish(r, uid, me + ' wins');
+      if (res.side !== side) {
+        const key = r.ck.join('') + res.side; r.hist[key] = (r.hist[key] || 0) + 1;
+        if (r.hist[key] >= 3) return finish(r, null, 'Draw by repetition. Stakes refunded');
+        if (r.quiet >= 40) return finish(r, null, 'Draw: 20 moves with only kings moving. Stakes refunded');
+        nextTurn(r);
+      }
       return send(r);
     }
     if (r.game === 'checkers') {
