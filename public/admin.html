@@ -3,7 +3,7 @@
 h1{letter-spacing:.2em;font-size:16px;margin:0 0 4px}h2{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#8c8c8c;margin:32px 0 12px}
 .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:20px}.c{border:1px solid #2a2a2a;border-radius:12px;padding:16px;background:#121212;color:#8c8c8c;font-size:13px}.c b{display:block;font-size:24px;color:#f5f5f5}
 .i{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #2a2a2a}button{height:36px;background:transparent;color:#fff;border:1px solid #555;border-radius:8px;padding:0 14px;cursor:pointer}.p{background:#fff;color:#000}a{color:#fff}.m{color:#8c8c8c}input,select,textarea{width:100%;background:#121212;color:#fff;border:1px solid #2a2a2a;border-radius:8px;padding:10px;font:inherit;margin:4px 0 10px}textarea{min-height:110px}.pk{padding:8px 10px;border:1px solid #2a2a2a;border-radius:8px;margin:4px 0;cursor:pointer}.pk:hover{border-color:#fff}label.k{display:flex;gap:8px;align-items:center;margin:6px 0}label.k input{width:auto;margin:0}img{max-width:100%;border-radius:8px;margin-top:8px}</style></head>
-<body><main><h1>GAMEARENA · ADMIN</h1><a href="/">Back to site</a><div id="m"></div><div id="o"></div></main>
+<body><main><h1>GAMEARENA · ADMIN</h1><a href="/">Back to site</a><div id="u"></div><div id="m"></div><div id="o"></div></main>
 <script>
 const t=localStorage.t,esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),api=async(p,b)=>(await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},body:b&&JSON.stringify(b)})).json();
 async function act(p,d){const j=await api(p,d);if(j.error)alert(j.error);load()}
@@ -21,6 +21,19 @@ async function load(){const s=await api('admin/summary');if(s.error){document.ge
  <h2>Support messages</h2>${L(s.tickets,x=>`<div class="i" style="align-items:flex-start"><div><b>${esc(x.name)}</b> · ${esc(x.phone)} <span class="m">${x.created}</span><div>${esc(x.msg)}</div></div><button onclick="act('admin/ticket',{id:${x.id}})">Close</button></div>`)}
  <h2>Fraud and collusion flags</h2>${L(s.flags,f=>`<div class="i"><span>${esc(f.note)}</span><span class="m">${f.created}</span></div>`)}`}
 let pick=null;
+function usersUI(){document.getElementById('u').innerHTML=`<h2>Players</h2><input id="uq" placeholder="Search by name, phone, email or ID" oninput="usearch()"><div id="ul"></div><div id="uc"></div>`;usearch()}
+let ut;function usearch(){clearTimeout(ut);ut=setTimeout(async()=>{const j=await api('admin/users?q='+encodeURIComponent(document.getElementById('uq').value));if(j.error)return;
+ document.getElementById('ul').innerHTML=j.rows.map(u=>`<div class="pk" onclick="ucard(${u.id})"><b>${esc(u.name)}</b>${u.banned?' <span style="color:#e57373">BANNED</span>':''} · ${esc(u.phone)} · ${esc(u.email||'no email')} · KES ${u.balance}</div>`).join('')||'<div class="m">No one found</div>'},250)}
+async function ucard(id){const c=await api('admin/user/'+id);if(c.error)return alert(c.error);const k=(a,b)=>`<div class="i"><span class="m">${a}</span><span>${b}</span></div>`;
+ document.getElementById('uc').innerHTML=`<div class="c" style="color:#f5f5f5;margin-top:12px"><b style="font-size:18px;color:#fff">${esc(c.name)}</b>${c.banned?' <span style="color:#e57373">BANNED'+(c.ban_note?': '+esc(c.ban_note):'')+'</span>':''}${c.online?' <span style="color:#81b64c">· online now</span>':''}
+ ${k('Phone',esc(c.phone))}${k('Email',esc(c.email||'none'))}${k('Balance','KES '+c.balance+(c.locked?' (KES '+c.locked+' bonus locked)':''))}${k('Deposited / withdrawn','KES '+c.deposited+' / KES '+c.withdrawn)}${k('Games played',c.plays)}${k('Friends invited',c.invited)}${k('ID check',esc(c.kyc))}
+ <div class="m" style="margin-top:10px">Recent wallet changes</div>${c.ledger.map(l=>`<div class="i"><span>${esc(l.note)}</span><span>${l.amount>0?'+':''}${l.amount}</span></div>`).join('')||'<div class="m">None</div>'}
+ <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px"><button class="p" onclick="uMsg(${c.id},'${esc(c.name).replace(/'/g,'')}')">Send message</button>${c.banned?`<button onclick="uAct(${c.id},'unban')">Unban</button>`:`<button onclick="uBan(${c.id})">Ban</button>`}<button onclick="uAct(${c.id},'logout')">Sign out everywhere</button><button onclick="uMoney(${c.id},'credit')">Add money</button><button onclick="uMoney(${c.id},'debit')">Remove money</button><button onclick="uAct(${c.id},'kyc-clear')">Reset ID check</button><button onclick="uAct(${c.id},'exclude-clear')">Lift self-exclusion</button></div></div>`;
+ document.getElementById('uc').scrollIntoView({behavior:'smooth'})}
+async function uAct(id,action,extra){if(!confirm('Do this: '+action+'?'))return;const j=await api('admin/user',{id,action,...extra});if(j.error)return alert(j.error);ucard(id);usearch()}
+function uBan(id){const n=prompt('Reason for the ban (the player is signed out at once):');if(n===null)return;uAct(id,'ban',{note:n})}
+function uMoney(id,action){const a=prompt('Amount in KES:');if(!a)return;const n=prompt('Reason (kept in the ledger'+(action=='credit'?', and shown to the player':'')+'):');if(!n)return;api('admin/user',{id,action,amount:+a,note:n}).then(j=>{if(j.error)return alert(j.error);ucard(id);usearch()})}
+function uMsg(id,name){document.getElementById('mt').value='one';mtype();pick=id;document.getElementById('mres').innerHTML='<div class="pk">Selected: '+name+'</div>';document.getElementById('ms').focus();document.getElementById('m').scrollIntoView({behavior:'smooth'})}
 async function msgUI(){const h=await api('admin/messages');if(h.error)return;
  document.getElementById('m').innerHTML=`<h2>Send a message</h2><div class="c" style="color:#f5f5f5">
  <label>Send to</label><select id="mt" onchange="mtype()"><option value="all">Everyone</option><option value="played">Players who have played</option><option value="new">Players who have not played yet</option><option value="one">One person</option></select>
@@ -39,5 +52,5 @@ async function msend(){if(document.getElementById('mt').value=='one'&&!pick)retu
  if(!confirm('Send this to '+j0.people+' people now? You cannot undo it.'))return;
  const j=await api('admin/message',{audience:aud(),subject:document.getElementById('ms').value,body:document.getElementById('mb').value,app:document.getElementById('ma').checked,email:document.getElementById('me').checked});
  if(j.error)return alert(j.error);alert('Sent. Bell: '+j.app+'. Email: '+j.email+' (emails go out in the background).');msgUI()}
-load();msgUI();
+load();usersUI();msgUI();
 </script></body></html>
