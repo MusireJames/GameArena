@@ -5,11 +5,12 @@
 //   reversi    alpha-beta search, 4 moves deep (exact in the last 9 moves) with corner/edge weights and mobility
 //   gomoku     pattern scoring of every cell (attack + defence), picks wins and blocks first
 //   checkers   alpha-beta search, 7 moves deep, forced captures and multi-jumps included
+//   pool, brazilian   iterative-deepening alpha-beta (about 1.2 s per move in a worker thread), see draughts.js
 //   chess      alpha-beta search, up to 3 plies within a time budget (needs chess.js; the room's Chess object is used and left unchanged)
 //   ludo       rule-based: capture > reach home > leave the yard > escape danger > use safe squares > advance
 // A bot is strong, not unbeatable (except Tic-Tac-Toe). A strong human can still win, so server.js also caps how much a bot may lose per day.
 const BG = require('./boardgames');
-const CK = require('./checkers');
+const CK = require('./checkers'), DR = require('./draughts');
 const rnd = n => Math.floor(Math.random() * n);
 const best = (items, score) => { let m = -Infinity, out = []; for (const it of items) { const s = score(it); if (s > m + 1e-9) { m = s; out = [it]; } else if (Math.abs(s - m) <= 1e-9) out.push(it); } return out[rnd(out.length)]; };
 
@@ -222,6 +223,7 @@ function pickMove(r, side, deps = {}) {
     case 'reversi': return reversi(r.board, side);
     case 'gomoku': return gomoku(r.board, side);
     case 'checkers': return checkers(r.ck, side, r.mustFrom);
+    case 'pool': case 'brazilian': return DR.bot(r.ck, side, r.game, r.mustFrom, r.dead || [], 150);   // server.js normally uses the worker thread; this is the fallback
     case 'chess': return chess(r.chess);
     case 'ludo': { const t = ludo(r.ludo, side, deps.lmov(r.ludo, side), deps.SAFE, r.ludo.seat); return t == null ? null : { t }; }
   }
@@ -236,10 +238,11 @@ function anyMove(r, side, deps = {}) {
     case 'gomoku': { const f = r.board.map((x, i) => x ? -1 : i).filter(i => i >= 0); const i = pick(f); return i == null ? null : { i }; }
     case 'reversi': { const i = pick(BG.legal('reversi', r.board, side).map(m => Array.isArray(m) ? m[0] : m)); return i == null ? null : { i }; }
     case 'checkers': { const m = pick(CK.ckMoves(r.ck, side, r.mustFrom)); return m ? { from: m.from, to: m.to } : null; }
+    case 'pool': case 'brazilian': { const m = pick(DR.moves(r.ck, side, r.game, r.mustFrom, r.dead || [])); return m ? { from: m.from, to: m.to } : null; }
     case 'chess': { const m = pick(r.chess.moves({ verbose: true })); return m ? { from: m.from, to: m.to, promotion: 'q' } : null; }
     case 'ludo': { const t = pick(deps.lmov(r.ludo, side)); return t == null ? null : { t }; }
   }
   return null;
 }
-const NAMES = ['Hapy J', 'Dantez', 'Angel M', 'Kimani', 'Steve', 'Baraka', 'Safari', 'Joy'];
+const NAMES = ['Amani', 'Zuri', 'Jabali', 'Tumaini', 'Neema', 'Baraka', 'Safari', 'Imani'];
 module.exports = { anyMove, pickMove, NAMES, tictactoe, connect4, reversi, gomoku, checkers, chess, ludo };

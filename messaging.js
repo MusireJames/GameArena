@@ -18,11 +18,16 @@ async function sendSMS(phone, text) {
 }
 
 async function viaRelay(to, subject, text) {
-  const r = await fetch(E.MAIL_RELAY_URL, {
-    method: 'POST', signal: AbortSignal.timeout(20000),
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ secret: E.MAIL_RELAY_SECRET, to, subject, text })
-  });
+  // "id" is the same for the same message, so a relay that wants to can ignore a repeat of it
+  const id = require('crypto').createHash('sha256').update(to + '|' + subject + '|' + text).digest('hex').slice(0, 24);
+  let r;
+  try {
+    r = await fetch(E.MAIL_RELAY_URL, {
+      method: 'POST', signal: AbortSignal.timeout(30000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: E.MAIL_RELAY_SECRET, to, subject, text, id })
+    });
+  } catch (e) { if (e.name === 'TimeoutError' || e.name === 'AbortError') { const t = new Error('The email relay is slow to answer'); t.ambiguous = true; throw t; } throw e; }   // it may still have delivered the email
   const raw = await r.text(); let j;
   try { j = JSON.parse(raw); } catch { throw new Error('Invalid response from email relay.'); }
   if (!r.ok || !j.ok) throw new Error('Email delivery failed: ' + (j.error || 'Unknown error'));
@@ -42,7 +47,7 @@ async function viaSmtp(to, subject, text) {
 
 async function sendEmail(to, subject, text) {
   try {
-    if (E.MAIL_RELAY_URL && E.MAIL_RELAY_SECRET) return await viaRelay(to, subject, text);
+    if (E.MAIL_RELAY_URL && E.MAIL_RELAY_SECRET) { const t0 = Date.now(), ok = await viaRelay(to, subject, text); console.log('EMAIL SENT (' + subject + ') in ' + (Date.now() - t0) + ' ms'); return ok; }   // one line per email: two lines for one login means the server sent twice
     if (E.SMTP_HOST) return await viaSmtp(to, subject, text);
     console.warn('EMAIL NOT SENT: no MAIL_RELAY_URL + MAIL_RELAY_SECRET (or SMTP_HOST) is set');
     return false;
