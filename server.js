@@ -438,12 +438,12 @@ app.post('/api/admin/revoke', auth, admin, (req, res) => {   // take back one wi
   const w = db.prepare("select * from plays where id=? and result='win' and stake>0").get(pid); if (!w) return res.status(400).json({ error: 'That is not a staked win, or it was already revoked' });
   const loser = w.pair ? db.prepare("select * from plays where pair=? and game=? and stake=? and result='loss' order by abs(id-?) limit 1").get(w.pair, w.game, w.stake, pid) : null;
   if (loser && Math.abs(loser.id - pid) > 1) return res.status(400).json({ error: 'Could not match the other side of this game' });
-  const prize = w.net + w.stake, have = bal(w.uid), take = Math.min(prize, have), short = prize - take;
+  const prize = w.net, have = bal(w.uid), take = Math.min(prize, have), short = prize - take;   // the player gives back what they WON (the profit), and keep their own stake
   txn(() => { if (take) add(w.uid, -take, 'admin revoked win #' + pid + ': ' + note);
-    if (loser && refund) add(loser.uid, Math.min(loser.stake, prize), 'admin refund for game #' + pid + ': ' + note);
+    if (loser && refund) add(loser.uid, loser.stake, 'admin refund for game #' + pid + ': ' + note);
     db.prepare("update plays set result='void', net=0 where id=?").run(pid); if (loser) db.prepare("update plays set result='void', net=0 where id=?").run(loser.id);
     db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': revoked win #' + pid + ' of player ' + w.uid + ' (' + w.game + ', KES ' + prize + ')' + (loser && refund ? ', refunded player ' + loser.uid + ' KES ' + loser.stake : '') + (short ? ', KES ' + short + ' could not be taken back (already withdrawn or spent)' : '') + ': ' + note); });
-  try { pushBal(w.uid); N.push(w.uid, 'A win was cancelled', 'Your win in a ' + w.game + ' game was cancelled after a fair-play review. Reason: ' + note, 'admin'); if (loser && refund) { pushBal(loser.uid); N.push(loser.uid, 'Your stake was refunded', 'KES ' + loser.stake + ' was returned to you after a fair-play review of a ' + w.game + ' game.', 'admin'); } } catch {}
+  try { pushBal(w.uid); N.push(w.uid, 'A win was cancelled', 'Your win of KES ' + prize + ' in a ' + w.game + ' game was cancelled after a fair-play review. It was taken from your wallet. Reason: ' + note, 'admin'); if (loser && refund) { pushBal(loser.uid); N.push(loser.uid, 'Your stake was refunded', 'KES ' + loser.stake + ' was returned to you after a fair-play review of a ' + w.game + ' game.', 'admin'); } } catch {}
   res.json({ ok: true, took: take, short, refunded: !!(loser && refund) });
 });
 // ---- Notifications (the bell), Terms, and admin messages ----
