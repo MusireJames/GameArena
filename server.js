@@ -426,7 +426,7 @@ app.get('/api/admin/user/:id/activity', auth, admin, (req, res) => {
   res.json({
     totals: db.prepare("select count(*) games, coalesce(sum(result='win'),0) wins, coalesce(sum(result='loss'),0) losses, coalesce(sum(case when stake>0 then 1 else 0 end),0) staked, coalesce(sum(net),0) net from plays where uid=? and vs_bot=0").get(id),
     plays, pairs, same,
-    txs: db.prepare('select id, type, amount, status, created from txs where uid=? order by id desc limit 80').all(id),
+    txs: db.prepare('select id, type, amount, fee, status, ref, pid, note, tries, created from txs where uid=? order by id desc limit 80').all(id),
     ledger: db.prepare('select amount, note, created from ledger where uid=? order by id desc limit 60').all(id),
     chat: db.prepare('select id, text, vdur, created from chat where uid=? order by id desc limit 80').all(id),
     cups: db.prepare('select t.id, t.name, t.game, t.fee from t_players p join tournaments t on t.id=p.tid where p.uid=? order by t.id desc limit 15').all(id),
@@ -445,6 +445,19 @@ app.post('/api/admin/revoke', auth, admin, (req, res) => {   // take back one wi
     db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': revoked win #' + pid + ' of player ' + w.uid + ' (' + w.game + ', KES ' + prize + ')' + (loser && refund ? ', refunded player ' + loser.uid + ' KES ' + loser.stake : '') + (short ? ', KES ' + short + ' could not be taken back (already withdrawn or spent)' : '') + ': ' + note); });
   try { pushBal(w.uid); N.push(w.uid, 'A win was cancelled', 'Your win of KES ' + prize + ' in a ' + w.game + ' game was cancelled after a fair-play review. It was taken from your wallet. Reason: ' + note, 'admin'); if (loser && refund) { pushBal(loser.uid); N.push(loser.uid, 'Your stake was refunded', 'KES ' + loser.stake + ' was returned to you after a fair-play review of a ' + w.game + ' game.', 'admin'); } } catch {}
   res.json({ ok: true, took: take, short, refunded: !!(loser && refund) });
+});
+app.post('/api/admin/revoke-bot', auth, admin, (req, res) => {   // take back every staked win a player got against the computer, in one go
+  const uid = +req.body.uid, note = String(req.body.note || '').trim().slice(0, 160), u = db.prepare('select id from users where id=? and is_bot=0').get(uid);
+  if (!u) return res.status(404).json({ error: 'Player not found' });
+  const rows = db.prepare("select id, net from plays where uid=? and vs_bot=1 and result='win' and stake>0").all(uid), total = rows.reduce((t, r) => t + r.net, 0);
+  if (req.body.dry) return res.json({ games: rows.length, total, balance: bal(uid) });
+  if (!rows.length) return res.status(400).json({ error: 'No staked computer wins to revoke' });
+  if (!note) return res.status(400).json({ error: 'Write a short reason first' });
+  const take = Math.min(total, bal(uid)), short = total - take;
+  txn(() => { if (take) add(uid, -take, 'admin revoked ' + rows.length + ' computer wins: ' + note); const up = db.prepare("update plays set result='void', net=0 where id=?"); rows.forEach(r => up.run(r.id));
+    db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': revoked ' + rows.length + ' computer wins of player ' + uid + ' (KES ' + total + ', took KES ' + take + (short ? ', KES ' + short + ' already used' : '') + '): ' + note); });
+  try { pushBal(uid); N.push(uid, 'Computer wins cancelled', rows.length + ' wins against the computer (KES ' + total + ') were cancelled after a fair-play review. KES ' + take + ' was taken from your wallet. Reason: ' + note, 'admin'); } catch {}
+  res.json({ ok: true, games: rows.length, total, took: take, short, balance: bal(uid) });
 });
 // ---- Notifications (the bell), Terms, and admin messages ----
 app.get('/api/notes', auth, (req, res) => res.json(N.list(req.uid)));

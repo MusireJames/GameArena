@@ -158,7 +158,17 @@ function createPayments({ db, add, pushBal = () => {}, pp, env = process.env, al
     onApiError(e); const now = clock();
     const sticky = /^unsure/.test(t.note || '') ? 'unsure ' : '';   // once a send was unconfirmed, always look it up before sending again
     const later = ms => db.prepare("update txs set nexts=?, note=? where id=? and status='queued'").run(now + ms, (sticky + e.kind + ': ' + e.code).slice(0, 80), t.id);
-    if (e.kind === 'fatal') { refund(t.id, ['queued'], 'failed', e.code); if (e.alert) alertOnce('pay:' + e.code, `Withdrawals are being refused by PalPluss: ${e.code} (${e.message}). Fix this in your PalPluss console.`); }
+    if (e.kind === 'fatal' && (t.tries > 1 || /^unsure/.test(t.note || ''))) {   // an earlier try may already have PAID: ask PalPluss before refunding anything
+      (async () => {
+        let found = null;
+        try { found = await pp.findByReference('B2C', t.ref, t.at); }
+        catch (x) { onApiError(x); db.prepare("update txs set nexts=?, note=? where id=? and status='queued'").run(now + 60000, ('unsure ' + e.code).slice(0, 80), t.id); return; }   // cannot check right now: keep the money held, try again in a minute
+        if (found) { db.prepare("update txs set status='pending', pid=coalesce(pid,?), note='', nexts=0 where id=? and status='queued'").run(found.id, t.id); return void applyWithdraw(get(t.id), found); }
+        refund(t.id, ['queued'], 'failed', e.code);
+      })().catch(x => flag('Payout check crashed for ' + t.id + ': ' + x.message));
+      if (e.alert) alertOnce('pay:' + e.code, `Withdrawals are being refused by PalPluss: ${e.code} (${e.message}). Fix this in your PalPluss console.`);
+    }
+    else if (e.kind === 'fatal') { refund(t.id, ['queued'], 'failed', e.code); if (e.alert) alertOnce('pay:' + e.code, `Withdrawals are being refused by PalPluss: ${e.code} (${e.message}). Fix this in your PalPluss console.`); }
     else if (e.kind === 'hold') { later(60000); alertOnce('hold:' + e.code, `Withdrawals are waiting: PalPluss says ${e.code} (${e.message}). Top up your PalPluss B2C wallet or service wallet. Players are refunded automatically after ${QUEUE_MAX / 60000} minutes.`, 15 * 60000); }
     else if (e.kind === 'wait') later(Math.max(5, e.retryAfter || 30) * 1000 + 1000);
     else if (e.kind === 'notsent') later(Math.min(5 * 60000, 20000 * t.tries));
@@ -208,7 +218,9 @@ function createPayments({ db, add, pushBal = () => {}, pp, env = process.env, al
       const now = clock();
       // 1. payouts that are waiting to be (re)sent. Too old and still refused => refund the player, so nobody waits for ever.
       for (const t of db.prepare("select * from txs where type='withdraw' and status='queued' and nexts<=? order by id limit 10").all(now)) {
-        if (now - t.at > QUEUE_MAX && !/^unsure/.test(t.note || '')) { if (refund(t.id, ['queued'], 'failed', 'payouts unavailable, refunded')) flag(`Withdrawal ${t.id} was refunded after waiting ${QUEUE_MAX / 60000} minutes (${t.note}).`); continue; }
+        if (now - t.at > QUEUE_MAX && !/^unsure/.test(t.note || '')) {
+          if (t.tries > 1) { let f = null, bad = false; try { f = await pp.findByReference('B2C', t.ref, t.at); } catch (x) { bad = true; } if (bad) continue; if (f) { db.prepare("update txs set status='pending', pid=coalesce(pid,?), note='', nexts=0 where id=? and status='queued'").run(f.id, t.id); applyWithdraw(get(t.id), f); continue; } }
+          if (refund(t.id, ['queued'], 'failed', 'payouts unavailable, refunded')) flag(`Withdrawal ${t.id} was refunded after waiting ${QUEUE_MAX / 60000} minutes (${t.note}).`); continue; }
         if (apiOpen()) await sendPayout(t.id);
       }
       // 2. sent payouts: ask PalPluss for the result in case the webhook never came
