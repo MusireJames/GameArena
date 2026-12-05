@@ -28,7 +28,7 @@ try { db.exec('alter table tournaments add column live integer default 0'); } ca
 try { db.exec('alter table plays add column vs_bot integer default 0'); } catch {}
 try { db.exec('alter table chat add column vdur integer default 0'); } catch {}   // voice messages: length in seconds (0 = a text message)
 db.exec('create table if not exists voice(id integer primary key, chat_id integer, mime text, data blob)');   // tournaments can be made live (watchable) by their creator
-for (const c of ['dob text', 'daily_limit integer default 0', 'excluded_until text', 'rating integer default 1000', "kyc text default 'none'", 'id_number text', 'kyc_photo text', 'ip text', 'email text', "channel text default 'sms'", 'verified integer default 0', 'tv integer default 0', 'uuid text', 'is_bot integer default 0', 'ref_code text', 'referred_by integer', 'ref_paid integer default 0', 'alerts integer default 0', 'banned integer default 0', 'ban_note text', 'alert_last integer default 0', 'alert_day text', 'alert_n integer default 0']) try { db.exec('alter table users add column ' + c); } catch {}
+for (const c of ['dob text', 'daily_limit integer default 0', 'excluded_until text', 'rating integer default 1000', "kyc text default 'none'", 'id_number text', 'kyc_photo text', 'ip text', 'email text', "channel text default 'sms'", 'verified integer default 0', 'tv integer default 0', 'uuid text', 'is_bot integer default 0', 'ref_code text', 'referred_by integer', 'ref_paid integer default 0', 'alerts integer default 0', 'banned integer default 0', 'ban_note text', 'muted_until integer default 0', 'alert_last integer default 0', 'alert_day text', 'alert_n integer default 0']) try { db.exec('alter table users add column ' + c); } catch {}
 // Every account gets a random permanent id. Login tokens carry it, so a token can never be mistaken for another person's account
 // (account numbers 1, 2, 3... are re-used if a database is ever replaced, and that is how people ended up in each other's accounts).
 db.exec(`update users set uuid=lower(hex(randomblob(16))) where uuid is null;
@@ -244,6 +244,11 @@ app.post('/api/register/verify', (req, res) => {
   try { const u = db.prepare('insert into users(phone,name,hash,dob,email,channel,verified,ip,alerts,terms_v,terms_at) values(?,?,?,?,?,?,1,?,?,?,?)').run(p.phone, p.name, p.hash, p.dob, p.email, p.channel, p.ip, p.email && p.alerts !== 0 ? 1 : 0, N.TERMS_V, new Date().toISOString()); const nid = u.lastInsertRowid; ensureRef(nid); const rf = refUser(p.ref); if (rf && rf !== nid) db.prepare('update users set referred_by=? where id=?').run(rf, nid); res.json({ token: tok(nid) }); }
   catch { res.status(400).json({ error: 'This phone number or email is already registered' }); }
 });
+db.exec('create table if not exists site_flags(k text primary key, v text)');
+const chatOn = () => db.prepare("select v from site_flags where k='chat_off'").get()?.v !== '1';   // the admin's switch: chat off for everyone
+const CHAT_OFF_MSG = 'Chat is switched off for now. Please check back later.';
+const muteLeft = id => Math.max(0, (db.prepare('select muted_until m from users where id=?').get(id)?.m || 0) - Date.now());   // ms of chat block left
+const muteText = ms => ms > 3e11 ? 'You can no longer send chat messages.' : 'Chat is switched off for you for another ' + (ms >= 36e5 * 48 ? Math.ceil(ms / 864e5) + ' days' : ms >= 36e5 ? Math.ceil(ms / 36e5) + ' hour(s)' : Math.ceil(ms / 6e4) + ' minute(s)') + '.';
 const BANMSG = 'Your account has been suspended. Please contact support.';
 const finishLogin = (id, req, res) => { if (db.prepare('select banned b from users where id=?').get(id)?.b) return res.status(403).json({ error: BANMSG }); db.prepare('update users set ip=? where id=?').run(req.ip, id); res.json({ token: tok(id) }); };
 app.post('/api/login/start', async (req, res) => {
@@ -376,14 +381,16 @@ app.post('/api/alerts', auth, (req, res) => {
   if (on && !u?.email) return res.status(400).json({ error: 'Add an email address to your account first' });
   db.prepare('update users set alerts=? where id=?').run(on, req.uid); res.json({ ok: true, alerts: on });
 });
+app.get('/api/admin/chat-switch', auth, admin, (req, res) => res.json({ on: chatOn() }));
+app.post('/api/admin/chat-switch', auth, admin, (req, res) => { const on = req.body.on === true; db.prepare("insert into site_flags(k,v) values('chat_off',?) on conflict(k) do update set v=excluded.v").run(on ? '0' : '1'); db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': chat switched ' + (on ? 'ON' : 'OFF') + ' for everyone'); io.emit('chatstate', on); res.json({ ok: true, on }); });
 // ---- Admin: find players and act on one ----
-const userCard = id => { const u = db.prepare('select id,name,phone,email,balance,kyc,banned,ban_note,alerts,rating from users where id=? and is_bot=0').get(id); if (!u) return null;
+const userCard = id => { const u = db.prepare('select id,name,phone,email,balance,kyc,banned,ban_note,alerts,rating,muted_until from users where id=? and is_bot=0').get(id); if (!u) return null;
   const q = (sql, ...a) => db.prepare(sql).get(...a).v;
   return { ...u, plays: q('select count(*) v from plays where uid=? and vs_bot=0', id), deposited: q("select coalesce(sum(amount),0) v from txs where uid=? and type='deposit' and status='done'", id), withdrawn: q("select coalesce(sum(amount),0) v from txs where uid=? and type='withdraw' and status='done'", id),
     invited: q('select count(*) v from users where referred_by=?', id), locked: lockedOf(id), online: online.has(id), notes: db.prepare('select title, text, created from notes where uid=? order by id desc limit 5').all(id), ledger: db.prepare('select amount, note, created from ledger where uid=? order by id desc limit 8').all(id) }; };
 app.get('/api/admin/users', auth, admin, (req, res) => {
   const q = String(req.query.q || '').trim(), l = '%' + q.replace(/[%_]/g, '') + '%';
-  const rows = q.length < 2 ? db.prepare("select id,name,phone,email,balance,banned from users where is_bot=0 order by id desc limit 15").all() : db.prepare("select id,name,phone,email,balance,banned from users where is_bot=0 and (name like ? or phone like ? or email like ? or id=?) order by id desc limit 20").all(l, l, l, +q || 0);
+  const rows = q.length < 2 ? db.prepare("select id,name,phone,email,balance,banned,muted_until from users where is_bot=0 order by id desc limit 15").all() : db.prepare("select id,name,phone,email,balance,banned,muted_until from users where is_bot=0 and (name like ? or phone like ? or email like ? or id=?) order by id desc limit 20").all(l, l, l, +q || 0);
   res.json({ rows });
 });
 app.get('/api/admin/user/:id', auth, admin, (req, res) => { const c = userCard(+req.params.id); c ? res.json(c) : res.status(404).json({ error: 'Not found' }); });
@@ -400,6 +407,10 @@ app.post('/api/admin/user', auth, admin, (req, res) => {
     if (a === 'debit' && bal(id) < n) return res.status(400).json({ error: 'The player only has KES ' + bal(id) });
     add(id, a === 'credit' ? n : -n, 'admin ' + a + ': ' + note); pushBal(id); log(a + ' KES ' + n + ': ' + note);
     if (a === 'credit') { try { N.push(id, 'KES ' + n + ' added to your wallet', note, 'admin'); } catch {} } }
+  else if (a === 'mute') { const h = Math.min(87600, Math.max(0, +req.body.hours || 0)); if (!h) return res.status(400).json({ error: 'Enter the number of hours' }); if (isAdmin(id)) return res.status(400).json({ error: 'You cannot do that to an admin account' });
+    db.prepare('update users set muted_until=? where id=?').run(Date.now() + h * 36e5, id); log('chat blocked for ' + h + 'h' + (note ? ': ' + note : ''));
+    try { N.push(id, 'Chat switched off', muteText(h * 36e5) + ' Please follow the chat rules.', 'admin'); } catch {} }
+  else if (a === 'unmute') { db.prepare('update users set muted_until=0 where id=?').run(id); log('chat unblocked'); try { N.push(id, 'You can chat again', 'Thank you for following the rules.', 'admin'); } catch {} }
   else if (a === 'kyc-clear') { db.prepare("update users set kyc='none' where id=?").run(id); log('KYC reset'); }
   else if (a === 'exclude-clear') { db.prepare('update users set excluded_until=null where id=?').run(id); log('self-exclusion lifted'); }
   else return res.status(400).json({ error: 'Unknown action' });
@@ -898,6 +909,8 @@ io.on('connection', s => {
   s.on('pubhist', (_, cb) => cb?.(pubRows()));
   let voiceTimes = [];
   s.on('pub', ({ text, reply, voice } = {}, cb) => {
+    if (!chatOn()) return cb?.({ error: CHAT_OFF_MSG });
+    { const ml = muteLeft(uid); if (ml) return cb?.({ error: muteText(ml) }); }
     const vc = voice ? voiceOk(voice) : null;
     if (voice && !vc) return cb?.({ error: 'That recording could not be sent. Please try again.' });
     if (vc) { const n0 = Date.now(); voiceTimes = voiceTimes.filter(x => n0 - x < 60000); if (voiceTimes.length >= 5 || (voiceTimes.length && n0 - voiceTimes[voiceTimes.length - 1] < 5000)) return cb?.({ error: 'Please wait a few seconds before sending another voice message' }); voiceTimes.push(n0); }
@@ -922,7 +935,7 @@ io.on('connection', s => {
   });
   s.on('legal', ({ sq }, cb) => { const r = rooms.get(s.rid); if (!r || !r.chess || r.over || r.players[r.turn] !== uid || typeof sq !== 'string') return cb?.([]); try { cb?.(r.chess.moves({ square: sq, verbose: true }).map(m => m.to)); } catch { cb?.([]); } });
   let lastChat = 0;
-  s.on('chat', t => { const r = rooms.get(s.rid); if (r && t && typeof t === 'object') { const v = voiceOk(t.voice); if (!v || Date.now() - lastChat < 3000) return; lastChat = Date.now(); return void io.to('r' + r.id).emit('chat', { n: me, v: v.buf.toString('base64'), mime: v.mime, dur: v.dur }); }
+  s.on('chat', t => { if (!chatOn()) return s.emit('note', CHAT_OFF_MSG); { const ml = muteLeft(uid); if (ml) return s.emit('note', muteText(ml)); } const r = rooms.get(s.rid); if (r && t && typeof t === 'object') { const v = voiceOk(t.voice); if (!v || Date.now() - lastChat < 3000) return; lastChat = Date.now(); return void io.to('r' + r.id).emit('chat', { n: me, v: v.buf.toString('base64'), mime: v.mime, dur: v.dur }); }
     if (!r || typeof t !== 'string' || !t.trim() || Date.now() - lastChat < 700) return; lastChat = Date.now(); io.to('r' + r.id).emit('chat', { n: me, m: t.slice(0, 200) }); });
   s.on('drawOffer', () => { const r = rooms.get(s.rid); if (!r || !r.started || r.over || r.game === 'ludo' || r.players.length !== 2 || r.drawBy) return; if (r.bots) return s.emit('note', 'The bot declined your draw offer.'); r.drawBy = uid; send(r); });
   s.on('drawAccept', () => { const r = rooms.get(s.rid); if (!r || !r.started || r.over || !r.drawBy || r.drawBy === uid) return; finish(r, null, 'Draw agreed. Stakes refunded'); });
