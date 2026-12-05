@@ -47,7 +47,7 @@ async function uAct2(id){const a=await api('admin/user/'+id+'/activity');if(a.er
  ${sec('Tournaments',tb(['Name','Game','Fee'],a.cups.map(t=>'<tr>'+td(esc(t.name))+td(esc(t.game))+td(t.fee)+'</tr>').join('')))}
  ${sec('Support messages',tb(['When','Message','Status'],a.tickets.map(t=>'<tr>'+td(esc(String(t.created).slice(5,16)))+td(esc(t.msg))+td(esc(t.status))+'</tr>').join('')))}</div>`);
  document.getElementById('act').scrollIntoView({behavior:'smooth'})}
-async function uRevoke(pid,uid,bot){try{const n=prompt('Why are you cancelling this win? (the player will see this)');if(!n||!n.trim())return;let rf=false;
+async function uRevoke(pid,uid,bot){try{let n=prompt('Type a reason, then tap OK.\nFor example: cheating. The player will see it.');if(n===null)return;if(!n.trim()){alert('You must type a reason before tapping OK. Tap Revoke win and try again.');return}let rf=false;
  if(!bot)rf=confirm('This game was against another player.\nOK = give the loser their stake back.\nCancel = do not refund.');
  if(!confirm('Take the winnings back from the player and cancel this game?'))return;
  const j=await api('admin/revoke',{play:pid,note:n.trim(),refund:rf});if(!j||j.error)return alert((j&&j.error)||'The server did not answer. Upload the newest server.js and wait for Render to finish deploying.');
