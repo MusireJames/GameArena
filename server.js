@@ -416,6 +416,36 @@ app.post('/api/admin/user', auth, admin, (req, res) => {
   else return res.status(400).json({ error: 'Unknown action' });
   res.json({ ok: true, card: userCard(id) });
 });
+// ---- Admin: see everything a player has done, and take back a win ----
+app.get('/api/admin/user/:id/activity', auth, admin, (req, res) => {
+  const id = +req.params.id, u = db.prepare('select id, name, phone, email, ip from users where id=? and is_bot=0').get(id); if (!u) return res.status(404).json({ error: 'Not found' });
+  const names = new Map(); const nm = x => { if (!names.has(x)) names.set(x, db.prepare('select name from users where id=?').get(x)?.name || ('#' + x)); return names.get(x); };
+  const plays = db.prepare('select id, game, stake, result, net, pair, vs_bot, created from plays where uid=? order by id desc limit 120').all(id).map(p => { const o = p.pair ? p.pair.split('-').map(Number).find(x => x !== id) : null; return { id: p.id, game: p.game, stake: p.stake, result: p.result, net: p.net, bot: !!p.vs_bot, vs: p.vs_bot ? 'Computer' : o ? nm(o) : '', vs_id: o || null, at: p.created }; });
+  const pairs = db.prepare("select pair, count(*) n, sum(result='win') w, sum(net) net from plays where uid=? and pair is not null and stake>0 and result!='void' group by pair order by n desc limit 6").all(id).map(r => { const o = r.pair.split('-').map(Number).find(x => x !== id); return { vs: nm(o), vs_id: o, games: r.n, wins: r.w, net: r.net }; });
+  const same = u.ip ? db.prepare('select id, name, phone from users where ip=? and id!=? and is_bot=0 limit 10').all(u.ip, id) : [];
+  res.json({
+    totals: db.prepare("select count(*) games, coalesce(sum(result='win'),0) wins, coalesce(sum(result='loss'),0) losses, coalesce(sum(case when stake>0 then 1 else 0 end),0) staked, coalesce(sum(net),0) net from plays where uid=? and vs_bot=0").get(id),
+    plays, pairs, same,
+    txs: db.prepare('select id, type, amount, status, created from txs where uid=? order by id desc limit 80').all(id),
+    ledger: db.prepare('select amount, note, created from ledger where uid=? order by id desc limit 60').all(id),
+    chat: db.prepare('select id, text, vdur, created from chat where uid=? order by id desc limit 80').all(id),
+    cups: db.prepare('select t.id, t.name, t.game, t.fee from t_players p join tournaments t on t.id=p.tid where p.uid=? order by t.id desc limit 15').all(id),
+    tickets: db.prepare('select msg, status, created from tickets where uid=? order by id desc limit 10').all(id) });
+});
+app.post('/api/admin/revoke', auth, admin, (req, res) => {   // take back one win: the winner gives the prize back, and the loser can get their stake back
+  const pid = +req.body.play, refund = req.body.refund !== false, note = String(req.body.note || '').trim().slice(0, 160);
+  if (!note) return res.status(400).json({ error: 'Write a short reason first' });
+  const w = db.prepare("select * from plays where id=? and result='win' and stake>0").get(pid); if (!w) return res.status(400).json({ error: 'That is not a staked win, or it was already revoked' });
+  const loser = w.pair ? db.prepare("select * from plays where pair=? and game=? and stake=? and result='loss' order by abs(id-?) limit 1").get(w.pair, w.game, w.stake, pid) : null;
+  if (loser && Math.abs(loser.id - pid) > 1) return res.status(400).json({ error: 'Could not match the other side of this game' });
+  const prize = w.net + w.stake, have = bal(w.uid), take = Math.min(prize, have), short = prize - take;
+  txn(() => { if (take) add(w.uid, -take, 'admin revoked win #' + pid + ': ' + note);
+    if (loser && refund) add(loser.uid, Math.min(loser.stake, prize), 'admin refund for game #' + pid + ': ' + note);
+    db.prepare("update plays set result='void', net=0 where id=?").run(pid); if (loser) db.prepare("update plays set result='void', net=0 where id=?").run(loser.id);
+    db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': revoked win #' + pid + ' of player ' + w.uid + ' (' + w.game + ', KES ' + prize + ')' + (loser && refund ? ', refunded player ' + loser.uid + ' KES ' + loser.stake : '') + (short ? ', KES ' + short + ' could not be taken back (already withdrawn or spent)' : '') + ': ' + note); });
+  try { pushBal(w.uid); N.push(w.uid, 'A win was cancelled', 'Your win in a ' + w.game + ' game was cancelled after a fair-play review. Reason: ' + note, 'admin'); if (loser && refund) { pushBal(loser.uid); N.push(loser.uid, 'Your stake was refunded', 'KES ' + loser.stake + ' was returned to you after a fair-play review of a ' + w.game + ' game.', 'admin'); } } catch {}
+  res.json({ ok: true, took: take, short, refunded: !!(loser && refund) });
+});
 // ---- Notifications (the bell), Terms, and admin messages ----
 app.get('/api/notes', auth, (req, res) => res.json(N.list(req.uid)));
 app.post('/api/notes/read', auth, (req, res) => { N.markSeen(req.uid); res.json({ ok: true }); });
