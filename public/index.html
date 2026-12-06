@@ -243,15 +243,13 @@ button,.tile,.sq,.chip{touch-action:manipulation;-webkit-tap-highlight-color:tra
  <div class="btns" id="ebtns"><button id="ebo" onclick="endBoard()">View board</button><button id="ere" class="pri" onclick="endRematch()">Rematch</button></div><button id="ehome" class="btn1" style="margin-top:12px" onclick="endHome()">Back to home</button><button id="estop" class="pri hide" style="margin-top:16px;width:100%" onclick="endHome()">Stop watching</button></div></div>
 <div id="pill" class="hide" onclick="endShow()">Results</div>
 <div id="apkpop" class="hide"><div class="apkc"><img src="/icon-192.png" width="56" height="56" alt=""><div><b>Get the GameArena app</b><div class="mute" style="font-size:13px">Opens full screen and faster. Free download for Android.</div></div></div><div class="btns"><button onclick="apkNo()">Not now</button><a class="apklink pri" href="#" download onclick="apkNo()" style="text-align:center;text-decoration:none;padding:12px 16px;border-radius:12px;font-weight:700;color:#10200a;background:#81b64c;flex:1">Download</a></div><p class="note" style="margin:8px 0 0;font-size:11px">If Android asks, allow installs from your browser, then tap Install.</p></div>
-<div id="botoffer" class="hide" style="position:fixed;inset:0;z-index:46;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center"><div class="card" style="max-width:380px;width:90%;text-align:center;margin:0"><h2>One Challenger Found</h2><p id="botmsg" class="mute">Would you like to compete ?</p><div class="btns"><button onclick="botNo()">Decline</button><button id="botyes" class="pri" onclick="botYes()">Accept</button></div></div></div>
+<div id="botoffer" class="hide" style="position:fixed;inset:0;z-index:46;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center"><div class="card" style="max-width:380px;width:90%;text-align:center;margin:0"><h2>🤖 No opponent yet</h2><p id="botmsg" class="mute"></p><div class="btns"><button onclick="botNo()">Keep waiting</button><button id="botyes" class="pri" onclick="botYes()">Play the bot</button></div></div></div>
 <div id="srch" class="hide"><i class="live"></i><span id="srcht">Searching for an opponent…</span><button onclick="sock.emit('cancelFind');qUI(false)">Cancel</button></div>
 <div id="mm" class="hide" style="position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center"><div class="card" style="max-width:380px;width:90%;text-align:center;margin:0"><h2>Match found</h2><div id="mmi"></div><div class="row" style="justify-content:center;margin-top:14px"><button class="pri" onclick="mmAns(1)">Accept</button><button onclick="mmAns(0)">Decline</button></div></div></div>
 <script src="/socket.io/socket.io.js"></script>
 <script>
 let tok=localStorage.t,S,me,sock,sel=null,G='chess',rm=null,tEnd=null,curId=0,clkAt=0,prevId=0,lastRoll=null,bv=0,lg=[],lmKey='',endFor=0;
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const cs=t=>typeof t=='string'?t.replace(/🤖\s*/g,'').replace(/\bbot\s+/gi,'').trim():t;
-const cn=n=>{const t=String(n??'').replace(/^\s*(?:🤖\s*)?(?:bot\b[\s:\-·]*)?/i,'').trim();return t||'Player'};
 const GAMES=[['chess','♞','Chess','#81b64c','#0f1a07'],['checkers','●','Checkers','#d9452f','#ffffff'],['pool','◉','Pool Checkers','#8d6e63','#ffffff'],['brazilian','◈','Brazilian Draughts','#2e7d32','#ffffff'],['ludo','⚄','Ludo','#fdd835','#1a1500'],['tictactoe','✕','Tic-Tac-Toe','#4fc3f7','#00212e'],['connect4','◍','Connect Four','#ffb300','#1a1100'],['reversi','◐','Reversi','#26a69a','#00201d'],['gomoku','◎','Gomoku','#ab47bc','#ffffff']],GN=Object.fromEntries(GAMES.map(g=>[g[0],g[2]]));
 try{const q=new URLSearchParams(location.search).get('ref');if(q)localStorage.ref=q.replace(/[^A-Za-z0-9]/g,'').toUpperCase().slice(0,12)}catch(e){}
 const api=async(p,b)=>(await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:b&&JSON.stringify(b)})).json().catch(()=>({error:'Server error'}));
@@ -319,7 +317,7 @@ function apkInit(c){if(!c.apk||inApp)return;APK=c.apk;document.querySelectorAll(
  if(/Android/i.test(navigator.userAgent)&&Date.now()-t>3*864e5)setTimeout(()=>$('apkpop').classList.remove('hide'),3500)}
 const apkNo=()=>{$('apkpop').classList.add('hide');try{localStorage.apkNo=Date.now()}catch{}};
 async function setAlerts(el){const j=await api('alerts',{on:el.checked});if(j.error){el.checked=!el.checked;return toast(j.error)}toast(el.checked?'Email alerts are on':'Email alerts are off')}
-function toast(m){const d=document.createElement('div');d.className='toast';d.textContent=cs(m);document.body.appendChild(d);setTimeout(()=>{d.classList.add('out');setTimeout(()=>d.remove(),260)},3000)}
+function toast(m){const d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>{d.classList.add('out');setTimeout(()=>d.remove(),260)},3000)}
 function tiles(){const g=GAMES.find(x=>x[0]==G),st=document.body.style;st.setProperty('--ac',g[3]);st.setProperty('--acf',g[4]);
  if(!$('tiles').children.length)$('tiles').innerHTML=GAMES.map(([k,i,n,c,f])=>`<div class="tile" style="--tc:${c};--tf:${f}" onclick="G='${k}';tiles()"><b>${i}</b>${n}</div>`).join('');
  [...$('tiles').children].forEach((el,i)=>el.classList.toggle('on',GAMES[i][0]==G));
@@ -361,7 +359,7 @@ async function tOpen(id){tcur=id;const t=await api('tournaments/'+id);if(t.error
  if(t.status=='cancelled')h+='<div class="note">This tournament was cancelled and entry fees were refunded.</div>';
  if(t.status=='open')h+='<h2>Players</h2>'+(t.players.map(p=>`<div class="item"><span>${esc(p.name)}</span></div>`).join('')||'<div class="mute">Nobody has joined yet</div>')+`<p class="note">It starts by itself when ${t.size} players have joined.</p>`;
  else if(t.matches.length){const rs=[...new Set(t.matches.map(m=>m.round))];
-  h+='<div class="bracket">'+rs.map(r=>`<div class="bcol"><div class="mute" style="font-size:12px">${r==t.rounds?'Final':r==t.rounds-1&&t.rounds>2?'Semi-finals':'Round '+r}</div>`+t.matches.filter(m=>m.round==r).map(m=>`<div class="bm${m.status=='live'?' islive':''}">${m.players.length?m.players.map(p=>`<div class="bp${m.winner==p.id?' w':''}${m.winner&&m.winner!=p.id?' l':''}">${esc(cn(p.name))}${m.winner==p.id?' ✓':''}</div>`).join(''):'<div class="bp mute">Waiting for winners...</div>'}${m.room?`<button class="pri" style="margin-top:8px;width:100%;height:36px" onclick="tPlay(${m.room})">Play your match</button>`:''}</div>`).join('')+'</div>').join('')+'</div>'}
+  h+='<div class="bracket">'+rs.map(r=>`<div class="bcol"><div class="mute" style="font-size:12px">${r==t.rounds?'Final':r==t.rounds-1&&t.rounds>2?'Semi-finals':'Round '+r}</div>`+t.matches.filter(m=>m.round==r).map(m=>`<div class="bm${m.status=='live'?' islive':''}">${m.players.length?m.players.map(p=>`<div class="bp${m.winner==p.id?' w':''}${m.winner&&m.winner!=p.id?' l':''}">${esc(p.name)}${m.winner==p.id?' ✓':''}</div>`).join(''):'<div class="bp mute">Waiting for winners...</div>'}${m.room?`<button class="pri" style="margin-top:8px;width:100%;height:36px" onclick="tPlay(${m.room})">Play your match</button>`:''}</div>`).join('')+'</div>').join('')+'</div>'}
  $('tdc').innerHTML=h;$('tdet').classList.remove('hide')}
 let pubs=[],rpl=null;const PC=['#81b64c','#4fc3f7','#ffb74d','#e57373','#ba68c8','#4db6ac','#fdd835'];
 function pubRender(force){const box=$('cmsgs'),near=box.scrollHeight-box.scrollTop-box.clientHeight<80;
@@ -403,8 +401,8 @@ async function start(){me=await api('me');if(!me.id){localStorage.removeItem('t'
  sock=io({auth:{token:tok}});
  sock.on('balance',b=>{setBal(b);side();lockUI()});
  lockUI();refUI();sock.on('refresh',()=>{lockUI();refUI()});
- sock.on('botOffer',o=>{bo=o;$('botmsg').textContent='Would you like to compete ?';$('botoffer').classList.remove('hide')});
-sock.on('lobby',l=>{l.forEach(r=>{if(r.by)r.by=cn(r.by)});LB=l;$('rooms').innerHTML=l.map(r=>{const mine=!!me&&r.hid==me.id,tags=`<span class="tag">${r.stake?'KES '+r.stake:'FREE'}</span>${r.live?'<span class="livetag" style="margin:0 0 0 6px"><i></i>LIVE</span>':''}${r.tc?`<span class="tag">${r.tc}</span>`:''}`;
+ sock.on('botOffer',o=>{bo=o;$('botmsg').textContent='Nobody is searching for '+GN[o.game]+(o.stake?' at KES '+o.stake:'')+' right now. You can play a computer opponent (a bot, not a person'+(o.game=='ludo'?'; Ludo against a bot is a 2-player game':'')+')'+(o.stake?' for the same stake. The bot plays well, so you can lose your stake.':', just for fun.')+' Or keep waiting for a real player.';$('botoffer').classList.remove('hide')});
+sock.on('lobby',l=>{LB=l;$('rooms').innerHTML=l.map(r=>{const mine=!!me&&r.hid==me.id,tags=`<span class="tag">${r.stake?'KES '+r.stake:'FREE'}</span>${r.live?'<span class="livetag" style="margin:0 0 0 6px"><i></i>LIVE</span>':''}${r.tc?`<span class="tag">${r.tc}</span>`:''}`;
   return `<div class="item"><div><b>${GN[r.game]}</b>${tags}<div class="mute" style="font-size:13px">${mine?'Your table · waiting for a challenger…':'Challenge from '+esc(r.by)}</div></div>${r.open?(mine?`<button onclick="cancelTable(${r.id})">Cancel</button>`:`<button class="pri" onclick="accept(${r.id})">Accept challenge</button>`):`<button class="pri" onclick="peek('${r.code}')">View</button>`}</div>`}).join('')||'<div class="mute">No public tables right now. Create one and wait for a challenger.</div>'});
  sock.on('challenge',c=>toast(c.by+' accepted your challenge. Your game is starting!'));
  sock.on('note',t=>toast(t));
@@ -414,7 +412,7 @@ sock.on('lobby',l=>{l.forEach(r=>{if(r.by)r.by=cn(r.by)});LB=l;$('rooms').innerH
  sock.on('connect_error',e=>toast(e.message=='excluded'?'Your account is on a self-exclusion break':'Connection problem'));
  sock.on('queue',qUI);
  sock.on('online',n=>{const t=n>=2?'Multiple users online':'';['onl','conl'].forEach(i=>{const e=$(i);e.textContent=i=='conl'&&t?'· '+t:t;e.classList.toggle('onlglow',!!t)})});   // the exact number is not shown; the line only appears when it is true (2 or more people are online)
- sock.on('match',m=>{SFX.play('match');$('srch').classList.add('hide');mid=m.id;m.opp=(m.opp||[]).map(cn);mmd=m;mmc=m.secs;acc=false;$('mm').classList.remove('hide');clearInterval(mt);mmr();mt=setInterval(()=>{mmc=Math.max(0,mmc-1);mmr()},1000)});
+ sock.on('match',m=>{SFX.play('match');$('srch').classList.add('hide');mid=m.id;mmd=m;mmc=m.secs;acc=false;$('mm').classList.remove('hide');clearInterval(mt);mmr();mt=setInterval(()=>{mmc=Math.max(0,mmc-1);mmr()},1000)});
  sock.on('matchEnd',e=>{clearInterval(mt);$('mm').classList.add('hide');if(e.msg)toast(e.msg)});
  sock.on('connect',()=>sock.emit('pubhist',{},r=>{pubs=r||[];pubRender(true)}));
  sock.on('pubmsg',m=>{pubs.push(m);if(pubs.length>150)pubs.shift();const mine=m.uid==me.id;pubRender(mine);
@@ -422,9 +420,9 @@ sock.on('lobby',l=>{l.forEach(r=>{if(r.by)r.by=cn(r.by)});LB=l;$('rooms').innerH
   if(!mine&&m.rp&&m.rp.uid==me.id)toast(m.name+' replied to you')});
  sock.on('pubdel',id=>{pubs=pubs.filter(m=>m.id!=id);pubRender()});
  sock.on('tupdate',u=>{if(!$('p-tour').classList.contains('on')&&$('tdet').classList.contains('hide'))return;tLoad();if(tcur==u.id&&!$('tdet').classList.contains('hide'))tOpen(u.id)});
- sock.on('tmatch',m=>{$('tm').dataset.room=m.room;$('tmi').innerHTML=`<b>${esc(m.tname)}</b><div class="mute" style="margin:8px 0">${m.round==m.rounds?'Final':'Round '+m.round+' of '+m.rounds} · ${GN[m.game]}</div><div>${m.names.map(n=>esc(cn(n))).join(' vs ')}</div><div class="note">Step in within 3 minutes or you forfeit the match.</div>`;$('tm').classList.remove('hide')});
- sock.on('state',s=>{if(s.names)s.names=s.names.map(cn);['result','tnote','note'].forEach(k=>{if(s[k])s[k]=cs(s[k])});if(s.ludo&&s.ludo.msg)s.ludo.msg=cs(s.ludo.msg);draw(s)});
- sock.on('live',l=>{l.forEach(g=>{if(g.names)g.names=g.names.map(cn)});liveL=l;liveRender()})}
+ sock.on('tmatch',m=>{$('tm').dataset.room=m.room;$('tmi').innerHTML=`<b>${esc(m.tname)}</b><div class="mute" style="margin:8px 0">${m.round==m.rounds?'Final':'Round '+m.round+' of '+m.rounds} · ${GN[m.game]}</div><div>${m.names.map(n=>esc(n)).join(' vs ')}</div><div class="note">Step in within 3 minutes or you forfeit the match.</div>`;$('tm').classList.remove('hide')});
+ sock.on('state',draw);
+ sock.on('live',l=>{liveL=l;liveRender()})}
 const openTable=()=>sock.emit('open',{game:G,stake:$('stake').value,tc:$('tc').value,live:$('live').checked},r=>toast(r?.error||'Your public table is open. You will be told when someone accepts.'));
 let LB=[];
 const accept=id=>{const t=LB.find(x=>x.id==id);if(!t)return toast('That table is gone');if(!confirm('Accept '+t.by+'\'s challenge?\n\n'+GN[t.game]+' · '+(t.stake?'KES '+t.stake+' stake (taken from your wallet now). Winner takes the pot minus the platform fee.':'Free game')+'\n'+(t.live?'This game is LIVE: anyone online can watch.':'This game is not live.')))return;sel=null;rm=null;sock.emit('accept',{id},r=>{if(r?.error)toast(r.error)})};
