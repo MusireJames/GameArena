@@ -735,10 +735,10 @@ const BOT_PAID = (E.BOT_STAKED_GAMES === undefined ? 'tictactoe,connect4,ludo' :
 const botOk = (game, stake) => stake === 0 || (stake <= BOT_MAX && BOT_PAID.includes(game));
 BOTS.NAMES.forEach(n => db.prepare("insert or ignore into users(phone,name,hash,is_bot,verified,rating) values(?,?,'!',1,1,1000)").run('bot-' + n.toLowerCase(), '🤖 Bot ' + n));
 function botLossToday() { return -db.prepare("select coalesce(sum(net),0) s from plays where uid in (select id from users where is_bot=1) and created > datetime('now','-1 day')").get().s; }
-function pickBotUser(stake) {
+function pickBotUser(stake, prefer) {
   const used = new Set(); rooms.forEach(r => { if (r.bots && !r.over) r.players.forEach((p, i) => { if (r.bots[i]) used.add(p); }); });
   const free = db.prepare('select id, name from users where is_bot=1').all().filter(b => !used.has(b.id)); if (!free.length) return null;
-  const b = free[crypto.randomInt(0, free.length)]; if (stake && bal(b.id) < stake) add(b.id, 500, 'bot bankroll'); return b;   // the bot plays with house money, capped per day by BOT_DAILY_LOSS
+  const b = (prefer && free.find(x => x.id === prefer)) || free[crypto.randomInt(0, free.length)]; if (stake && bal(b.id) < stake) add(b.id, 500, 'bot bankroll'); return b;   // the bot plays with house money, capped per day by BOT_DAILY_LOSS
 }
 function botKick(r) {   // called after every state change: if it is a bot's turn, move after a short, human-like pause
   if (!r.bots || !r.started || r.over || r.botT || r.botWait || !r.bots[r.turn]) return;
@@ -778,7 +778,7 @@ function botScan() {   // someone has been waiting a while with nobody to play: 
   if (!BOT_ON) return; const now = Date.now();
   queue.forEach((q, key) => { const [game, stake, n] = key.split(':'); if ((+n !== 2 && game !== 'ludo') || !botOk(game, +stake)) return;   // Ludo: a 3 or 4 player search can also become a 2-player game with a bot
     if (+stake > 0 && botLossToday() >= BOT_LOSS) return;
-    q.forEach(u => { const s = online.get(u), t = qt.get(u); if (!s || !t || s.pid || s.botAsk === t || now - t < BOT_WAIT) return; s.botAsk = t; s.emit('botOffer', { game, stake: +stake, max: BOT_MAX }); }); });
+    q.forEach(u => { const s = online.get(u), t = qt.get(u); if (!s || !t || s.pid || s.botAsk === t || now - t < BOT_WAIT) return; s.botAsk = t; const pb = pickBotUser(0); s.botPick = pb ? pb.id : 0; const bi = pb ? uinfo(pb.id) : null; s.emit('botOffer', { game, stake: +stake, max: BOT_MAX, bot: bi ? { name: String(bi.name).replace(/^🤖\s*(Bot\s*)?/, ''), rating: bi.rating } : null }); }); });
 }
 setInterval(botScan, 2000);
 setInterval(() => queue.forEach((_, k) => matchmake(k)), 2000);
@@ -938,7 +938,7 @@ io.on('connection', s => {
     if (stake && bal(uid) < stake) return cb?.({ error: 'Insufficient balance. You need KES ' + stake });
     if (stake && botLossToday() >= BOT_LOSS) return cb?.({ error: 'The bots are resting right now. Please wait for a person.' });
     if (![2, 3, 4].some(n => (n === 2 || game === 'ludo') && (queue.get(qkey(game, stake, n)) || []).includes(uid))) return cb?.({ error: 'Search for an opponent first' });
-    const bot = pickBotUser(stake); if (!bot) return cb?.({ error: 'All bots are busy. Please keep waiting for a person.' });
+    const bot = pickBotUser(stake, s.botPick); if (!bot) return cb?.({ error: 'All bots are busy. Please keep waiting for a person.' });
     unq(uid); s.emit('queue', false);
     const first = crypto.randomInt(0, 2) === 0, players = first ? [uid, bot.id] : [bot.id, uid];
     const r = { id: rid++, game, stake, size: 2, out: [], code: mkCode(), listed: false, started: false, ready: [true, true], players, names: players.map(p => uinfo(p).name), turn: 0, over: false, live: !!live, bots: players.map(p => p === bot.id) };
