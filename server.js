@@ -86,7 +86,10 @@ app.get('/.well-known/assetlinks.json', (req, res) => {   // lets a Play Store (
 app.get('/healthz', (req, res) => { try { db.prepare('select 1').get(); res.send('ok'); } catch { res.status(500).send('db error'); } });
 const APK_FILE = require('path').join(__dirname, 'public', 'GameArena.apk');   // put the built app here (android/gamearena.apk, renamed), or set APK_URL to host it elsewhere
 app.get('/GameArena.apk', (req, res) => { if (E.APK_URL) return res.redirect(E.APK_URL); if (!require('fs').existsSync(APK_FILE)) return res.status(404).send('The Android app is not available yet.'); res.set({ 'Content-Type': 'application/vnd.android.package-archive', 'Content-Disposition': 'attachment; filename="GameArena.apk"', 'Cache-Control': 'no-cache' }); res.sendFile(APK_FILE); });
-app.get('/api/config', (req, res) => res.json({ apk: E.APK_URL || require('fs').existsSync(APK_FILE) ? '/GameArena.apk' : '', stakes: STAKES, licence: E.LICENCE_NO || '', google: GOOGLE_ID, tfee: E.TOURNAMENT_FEE ? +E.TOURNAMENT_FEE : 0.1 }));
+const handle = v => String(v || '').trim().replace(/^https?:\/\/[^/]+\//i, '').replace(/^@/, '').replace(/[^A-Za-z0-9._]/g, '').slice(0, 40);
+const SOCIAL = { instagram: handle(E.INSTAGRAM_HANDLE), tiktok: handle(E.TIKTOK_HANDLE) };   // set INSTAGRAM_HANDLE and TIKTOK_HANDLE in Render's Environment (without the @)
+const socialLine = () => [SOCIAL.instagram && 'Instagram @' + SOCIAL.instagram + ' (instagram.com/' + SOCIAL.instagram + ')', SOCIAL.tiktok && 'TikTok @' + SOCIAL.tiktok + ' (tiktok.com/@' + SOCIAL.tiktok + ')'].filter(Boolean).join('\n');
+app.get('/api/config', (req, res) => res.json({ apk: E.APK_URL || require('fs').existsSync(APK_FILE) ? '/GameArena.apk' : '', stakes: STAKES, licence: E.LICENCE_NO || '', social: SOCIAL, google: GOOGLE_ID, tfee: E.TOURNAMENT_FEE ? +E.TOURNAMENT_FEE : 0.1 }));
 const legal = f => (req, res) => res.type('html').send(require('fs').readFileSync(require('path').join(__dirname, 'public', f), 'utf8')   // fills the legal templates from .env
   .replace(/\[COMPANY NAME\]/g, E.COMPANY_NAME || '[COMPANY NAME]').replace(/\[EMAIL\]/g, E.SUPPORT_EMAIL || '[EMAIL]')
   .replace(/\[LICENCE NUMBER\]/g, E.LICENCE_NO || '[LICENCE NUMBER]').replace(/\[ADD YOUR LICENSED HELPLINE AND SUPPORT ORGANISATION DETAILS\]/g, E.HELPLINE || '[ADD YOUR LICENSED HELPLINE AND SUPPORT ORGANISATION DETAILS]'));
@@ -383,6 +386,37 @@ app.post('/api/alerts', auth, (req, res) => {
 });
 app.get('/api/admin/chat-switch', auth, admin, (req, res) => res.json({ on: chatOn() }));
 app.post('/api/admin/chat-switch', auth, admin, (req, res) => { const on = req.body.on === true; db.prepare("insert into site_flags(k,v) values('chat_off',?) on conflict(k) do update set v=excluded.v").run(on ? '0' : '1'); db.prepare('insert into flags(note) values(?)').run('ADMIN ' + req.uid + ': chat switched ' + (on ? 'ON' : 'OFF') + ' for everyone'); io.emit('chatstate', on); res.json({ ok: true, on }); });
+// ---- A message to everybody at 8:00 PM Nairobi time, every day ----
+const DAILY = [
+  ['Tonight on GameArena', 'It is 8 PM, the busiest time on GameArena. Open a table, join a tournament or challenge a friend to a game. Players are online now.'],
+  ['Your move', 'A quick game of Chess, Checkers or Ludo is waiting. Tournaments are open, and the prize pool grows with every player.'],
+  ['Bring a friend', 'Invite friends with your link under Account. You earn a bonus for each friend who joins and deposits, and KES 500 extra if 20 join within a week.'],
+  ['Prime time', 'Tonight is a good night to climb the Top 5. Win your games, keep your streak and see your name on the board.'],
+  ['Weekend warm-up', 'Create your own tournament and invite your friends. Set the entry, pick the game and let the best player win.'],
+  ['Free games are open', 'Not ready to stake? Free tables are always open. Practise, learn the games and then take on the big tournaments.'],
+  ['Sunday showdown', 'End the week with a game. Join a table or a tournament and finish the week on a win.']];
+const nairobi = () => new Date(Date.now() + 3 * 36e5);
+const dailyOn = () => db.prepare("select v from site_flags where k='daily_off'").get()?.v !== '1';
+async function sendDaily(force, onlyUid) {
+  const n = nairobi(), i = n.getUTCDay(), [subject, text] = DAILY[i], soc = socialLine(), body = text + (soc ? '\n\nFollow us:\n' + soc : '');
+  if (onlyUid) return N.send(onlyUid, { audience: { type: 'one', uid: onlyUid }, subject, body, app: true, email: false });
+  const r = await N.send(0, { audience: { type: 'all' }, subject, body, app: true, email: false });
+  if (E.DAILY_EMAIL === '1' && messaging.emailConfigured()) await N.send(0, { audience: { type: 'alerts' }, subject, body, app: false, email: true });   // email only goes to people who turned alerts on
+  return r;
+}
+setInterval(async () => {
+  try { const n = nairobi(), day = n.toISOString().slice(0, 10), h = n.getUTCHours();
+    if (h < 20 || h >= 23 || !dailyOn()) return;   // 20:00 to 22:59: if the server was asleep at 8 PM it still sends when it wakes, but not in the middle of the night
+    const done = db.prepare("select v from site_flags where k='daily_last'").get()?.v; if (done === day) return;
+    db.prepare("insert into site_flags(k,v) values('daily_last',?) on conflict(k) do update set v=excluded.v").run(day);   // mark first, so it can never be sent twice
+    await sendDaily(); console.log('Daily 8 PM message sent for ' + day);
+  } catch (e) { console.error('Daily message failed:', e.message); }
+}, 30000).unref?.();
+app.get('/api/admin/daily', auth, admin, (req, res) => res.json({ on: dailyOn(), last: db.prepare("select v from site_flags where k='daily_last'").get()?.v || '', email: E.DAILY_EMAIL === '1', social: SOCIAL }));
+app.post('/api/admin/daily', auth, admin, async (req, res) => {
+  if (req.body.test) { const r = await sendDaily(false, req.uid); return res.json({ ok: !r.error, sent: 'to you only' }); }
+  db.prepare("insert into site_flags(k,v) values('daily_off',?) on conflict(k) do update set v=excluded.v").run(req.body.on === false ? '1' : '0'); res.json({ ok: true, on: dailyOn() });
+});
 // ---- Admin: find players and act on one ----
 const userCard = id => { const u = db.prepare('select id,name,phone,email,balance,kyc,banned,ban_note,alerts,rating,muted_until from users where id=? and is_bot=0').get(id); if (!u) return null;
   const q = (sql, ...a) => db.prepare(sql).get(...a).v;

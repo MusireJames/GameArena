@@ -43,10 +43,11 @@ create table if not exists broadcasts(id integer primary key, by_uid integer, su
   function audience(a) {
     if (a && a.type === 'one') { const u = db.prepare(BASE + ' and id=?').get(+a.uid); return u ? [u] : []; }
     if (a && a.type === 'played') return db.prepare(BASE + ' and id in (select distinct uid from plays)').all();
+    if (a && a.type === 'alerts') return db.prepare(BASE + ' and alerts=1').all();
     if (a && a.type === 'new') return db.prepare(BASE + ' and id not in (select distinct uid from plays)').all();
     return db.prepare(BASE).all();
   }
-  const LABEL = { all: 'Everyone', played: 'Players who have played', new: 'Players who have not played yet', one: 'One person' };
+  const LABEL = { alerts: 'People with email alerts on', all: 'Everyone', played: 'Players who have played', new: 'Players who have not played yet', one: 'One person' };
   const emailable = u => u.email && String(u.email).includes('@');
   const count = a => { const r = audience(a); return { people: r.length, withEmail: r.filter(emailable).length }; };
   const find = q => { q = String(q || '').trim(); if (q.length < 2) return []; const l = '%' + q.replace(/[%_]/g, '') + '%';
