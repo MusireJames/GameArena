@@ -87,7 +87,9 @@ app.get('/healthz', (req, res) => { try { db.prepare('select 1').get(); res.send
 const APK_FILE = require('path').join(__dirname, 'public', 'GameArena.apk');   // put the built app here (android/gamearena.apk, renamed), or set APK_URL to host it elsewhere
 app.get('/GameArena.apk', (req, res) => { if (E.APK_URL) return res.redirect(E.APK_URL); if (!require('fs').existsSync(APK_FILE)) return res.status(404).send('The Android app is not available yet.'); res.set({ 'Content-Type': 'application/vnd.android.package-archive', 'Content-Disposition': 'attachment; filename="GameArena.apk"', 'Cache-Control': 'no-cache' }); res.sendFile(APK_FILE); });
 const handle = v => String(v || '').trim().replace(/^https?:\/\/[^/]+\//i, '').replace(/^@/, '').replace(/[^A-Za-z0-9._]/g, '').slice(0, 40);
-const SOCIAL = { instagram: handle(E.INSTAGRAM_HANDLE), tiktok: handle(E.TIKTOK_HANDLE) };   // set INSTAGRAM_HANDLE and TIKTOK_HANDLE in Render's Environment (without the @)
+const flagGet = k => { try { return db.prepare('select v from site_flags where k=?').get(k)?.v; } catch { return undefined; } };
+// the admin page can set the handles (they win); the INSTAGRAM_HANDLE / TIKTOK_HANDLE environment values are the fallback
+const SOCIAL = { get instagram() { const v = flagGet('ig'); return v !== undefined && v !== null ? handle(v) : handle(E.INSTAGRAM_HANDLE); }, get tiktok() { const v = flagGet('tt'); return v !== undefined && v !== null ? handle(v) : handle(E.TIKTOK_HANDLE); } };
 const socialLine = () => [SOCIAL.instagram && 'Instagram @' + SOCIAL.instagram + ' (instagram.com/' + SOCIAL.instagram + ')', SOCIAL.tiktok && 'TikTok @' + SOCIAL.tiktok + ' (tiktok.com/@' + SOCIAL.tiktok + ')'].filter(Boolean).join('\n');
 app.get('/api/config', (req, res) => res.json({ apk: E.APK_URL || require('fs').existsSync(APK_FILE) ? '/GameArena.apk' : '', stakes: STAKES, licence: E.LICENCE_NO || '', social: SOCIAL, google: GOOGLE_ID, tfee: E.TOURNAMENT_FEE ? +E.TOURNAMENT_FEE : 0.1 }));
 const legal = f => (req, res) => res.type('html').send(require('fs').readFileSync(require('path').join(__dirname, 'public', f), 'utf8')   // fills the legal templates from .env
@@ -413,6 +415,10 @@ setInterval(async () => {
   } catch (e) { console.error('Daily message failed:', e.message); }
 }, 30000).unref?.();
 app.get('/api/admin/daily', auth, admin, (req, res) => res.json({ on: dailyOn(), last: db.prepare("select v from site_flags where k='daily_last'").get()?.v || '', email: E.DAILY_EMAIL === '1', social: SOCIAL }));
+app.post('/api/admin/social', auth, admin, (req, res) => {
+  const set = (k, v) => db.prepare('insert into site_flags(k,v) values(?,?) on conflict(k) do update set v=excluded.v').run(k, handle(v));
+  set('ig', req.body.instagram); set('tt', req.body.tiktok); res.json({ ok: true, social: { instagram: SOCIAL.instagram, tiktok: SOCIAL.tiktok } });
+});
 app.post('/api/admin/daily', auth, admin, async (req, res) => {
   if (req.body.test) { const r = await sendDaily(false, req.uid); return res.json({ ok: !r.error, sent: 'to you only' }); }
   db.prepare("insert into site_flags(k,v) values('daily_off',?) on conflict(k) do update set v=excluded.v").run(req.body.on === false ? '1' : '0'); res.json({ ok: true, on: dailyOn() });
